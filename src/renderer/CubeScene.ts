@@ -11,7 +11,7 @@ import {
   getAxisIndex,
 } from '../engine/cube';
 import { ScreenMove } from '../engine/controls';
-import { IntMat3 } from '../engine/math';
+import { IntMat3, IntVec3 } from '../engine/math';
 
 const CUBIE_STEP = 1.0;
 const CUBIE_SIZE = 0.935;
@@ -143,6 +143,11 @@ export class CubeScene {
   private readonly highlightLineMat: THREE.LineBasicMaterial;
   private readonly highlightFillMat: THREE.MeshBasicMaterial;
   private previewMove: ScreenMove | null = null;
+
+  // Dedicated highlight for Manual Mode selected starting cubie position (screen space)
+  private readonly selectionRoot: THREE.Group;
+  private readonly selectionLineMat: THREE.LineBasicMaterial;
+  private readonly selectionFaceMat: THREE.MeshBasicMaterial;
 
   // Shared disposable resources
   private readonly disposables: Array<{ dispose: () => void }> = [];
@@ -317,6 +322,60 @@ export class CubeScene {
     });
     this.disposables.push(this.highlightLineMat, this.highlightFillMat);
     this.scene.add(this.highlightRoot);
+
+    // Manual Mode selected starting cubie highlight (reusable geometry, zero per-selection GC)
+    this.selectionRoot = new THREE.Group();
+    this.selectionRoot.visible = false;
+    this.selectionLineMat = new THREE.LineBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 1,
+    });
+    this.selectionFaceMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const selBoxGeo = new THREE.BoxGeometry(1.08, 1.08, 1.08);
+    const selEdgesGeo = new THREE.EdgesGeometry(selBoxGeo);
+    const selLines = new THREE.LineSegments(selEdgesGeo, this.selectionLineMat);
+
+    // Crisp visible perimeter frame right over the front sticker face (consistent thickness on all GPUs)
+    const selFrontPlateGeo = new THREE.PlaneGeometry(0.92, 0.92);
+    const selFrontPlate = new THREE.Mesh(selFrontPlateGeo, this.selectionFaceMat);
+    selFrontPlate.position.z = 0.542;
+
+    const frameBarMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.95,
+    });
+    const hBarGeo = new THREE.BoxGeometry(1.04, 0.055, 0.03);
+    const vBarGeo = new THREE.BoxGeometry(0.055, 0.96, 0.03);
+    const topBar = new THREE.Mesh(hBarGeo, frameBarMat);
+    topBar.position.set(0, 0.495, 0.546);
+    const botBar = new THREE.Mesh(hBarGeo, frameBarMat);
+    botBar.position.set(0, -0.495, 0.546);
+    const leftBar = new THREE.Mesh(vBarGeo, frameBarMat);
+    leftBar.position.set(-0.495, 0, 0.546);
+    const rightBar = new THREE.Mesh(vBarGeo, frameBarMat);
+    rightBar.position.set(0.495, 0, 0.546);
+    this.selectionRoot.userData.frameBarMat = frameBarMat;
+
+    this.selectionRoot.add(selLines, selFrontPlate, topBar, botBar, leftBar, rightBar);
+    this.scene.add(this.selectionRoot);
+    this.disposables.push(
+      this.selectionLineMat,
+      this.selectionFaceMat,
+      frameBarMat,
+      selBoxGeo,
+      selEdgesGeo,
+      selFrontPlateGeo,
+      hBarGeo,
+      vBarGeo,
+    );
 
     this.buildCubies(initialCube);
     this.applyImmediateState(initialCube, initialViewRot);
@@ -567,6 +626,33 @@ export class CubeScene {
     } else {
       this.clearActiveHighlightGeometry();
     }
+    this.requestSingleRender();
+  }
+
+  public setSelectedPositionHighlight(coord: IntVec3 | null, isWide: boolean): void {
+    if (!coord) {
+      if (this.selectionRoot.visible) {
+        this.selectionRoot.visible = false;
+        this.renderDirty = true;
+        this.requestSingleRender();
+      }
+      return;
+    }
+
+    const accent = isWide ? '#fbbf24' : '#38bdf8';
+    this.selectionLineMat.color.set(accent);
+    this.selectionFaceMat.color.set(accent);
+    const frameBarMat = this.selectionRoot.userData.frameBarMat as THREE.MeshBasicMaterial | undefined;
+    if (frameBarMat) {
+      frameBarMat.color.set(accent);
+    }
+    this.selectionRoot.position.set(
+      coord[0] * CUBIE_STEP,
+      coord[1] * CUBIE_STEP,
+      coord[2] * CUBIE_STEP,
+    );
+    this.selectionRoot.visible = true;
+    this.renderDirty = true;
     this.requestSingleRender();
   }
 
@@ -865,6 +951,9 @@ export class CubeScene {
       } else {
         this.isLoopRunning = false;
         this.renderBusy = false;
+        if (this.renderDirty && !this.disposed) {
+          this.requestSingleRender();
+        }
       }
     };
 

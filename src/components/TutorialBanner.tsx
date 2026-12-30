@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check, ChevronRight, X } from 'lucide-react';
+import { ControlMode } from '../engine/manualControls';
 
 export interface TutorialStepDef {
   readonly id: 'horizontal' | 'vertical' | 'front' | 'wide' | 'view';
@@ -8,7 +9,7 @@ export interface TutorialStepDef {
   readonly keysHint: string;
 }
 
-export const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
+export const CLASSIC_TUTORIAL_STEPS: readonly TutorialStepDef[] = [
   {
     id: 'horizontal',
     title: 'Horizontal Rows',
@@ -41,7 +42,45 @@ export const TUTORIAL_STEPS: readonly TutorialStepDef[] = [
   },
 ];
 
+export const MANUAL_TUTORIAL_STEPS: readonly TutorialStepDef[] = [
+  {
+    id: 'horizontal',
+    title: 'Horizontal Rows (Two Keys)',
+    prompt: 'Press a starting edge key, then the opposite edge key to pull that row across.',
+    keysHint: 'Try Q → E (top right), A → D (mid right), or Z → C (bot right)',
+  },
+  {
+    id: 'vertical',
+    title: 'Vertical Columns (No Shift)',
+    prompt: 'Select a top or bottom key and move vertically toward its opposite key.',
+    keysHint: 'Try Q → Z (left down), W → X (mid down), or E → C (right down)',
+  },
+  {
+    id: 'front',
+    title: 'Front Face Rotation',
+    prompt: 'Start from center S, then tap E for clockwise or Q for anticlockwise.',
+    keysHint: 'Try S → E (clockwise) or S → Q (anticlockwise)',
+  },
+  {
+    id: 'wide',
+    title: 'Wide Two-Layer Turns',
+    prompt: 'Hold Alt throughout both keys (or toggle the on-screen Alt button) for two layers.',
+    keysHint: 'Try Alt + Q → E, Alt + Q → Z, or Alt + S → E (Esc cancels)',
+  },
+  {
+    id: 'view',
+    title: 'Whole-Cube View',
+    prompt: 'Rotate the whole cube 90° without altering puzzle state or starting the timer.',
+    keysHint: 'Press any Arrow Key (or use the View compass)',
+  },
+];
+
+export function getTutorialSteps(controlMode: ControlMode): readonly TutorialStepDef[] {
+  return controlMode === 'manual' ? MANUAL_TUTORIAL_STEPS : CLASSIC_TUTORIAL_STEPS;
+}
+
 interface TutorialBannerProps {
+  controlMode: ControlMode;
   stepIndex: number;
   completedStep: boolean;
   onNext: () => void;
@@ -49,25 +88,28 @@ interface TutorialBannerProps {
 }
 
 export const TutorialBanner: React.FC<TutorialBannerProps> = ({
+  controlMode,
   stepIndex,
   completedStep,
   onNext,
   onClose,
 }) => {
-  const step = TUTORIAL_STEPS[stepIndex];
+  const steps = getTutorialSteps(controlMode);
+  const step = steps[stepIndex];
   if (!step) return null;
-  const isLast = stepIndex === TUTORIAL_STEPS.length - 1;
+  const isLast = stepIndex === steps.length - 1;
+  const modeLabel = controlMode === 'manual' ? 'Manual Tutorial' : 'Classic Tutorial';
 
   return (
     <aside
-      className="fixed top-[88px] sm:top-[76px] left-3 right-3 sm:right-auto sm:left-6 z-20 sm:w-[320px] rounded-xl bg-[#151924]/95 border border-white/12 p-4 shadow-xl shadow-black/40"
+      className="fixed top-[88px] sm:top-[76px] left-3 right-3 sm:right-auto sm:left-6 z-20 sm:w-[330px] rounded-xl bg-[#151924]/95 border border-white/12 p-4 shadow-xl shadow-black/40"
       aria-label="Interactive tutorial"
       data-testid="tutorial-banner"
     >
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className="text-[11px] font-medium text-[#60a5fa]">
-            Tutorial · Step {stepIndex + 1} of {TUTORIAL_STEPS.length}
+            {modeLabel} · Step {stepIndex + 1} of {steps.length}
           </p>
           <h2 className="text-sm font-semibold text-[#f4f6fa] mt-0.5">
             {step.title}

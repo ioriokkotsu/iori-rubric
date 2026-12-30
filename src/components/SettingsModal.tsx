@@ -1,12 +1,21 @@
 import React from 'react';
 import { X, Trash2 } from 'lucide-react';
-import { GameSettings, PersonalBests, RotationSpeed, formatTimeMs } from '../engine/gameSession';
+import {
+  GameSettings,
+  PersonalBests,
+  RecordsByControlMode,
+  RotationSpeed,
+  formatTimeMs,
+} from '../engine/gameSession';
+import { ControlMode } from '../engine/manualControls';
 
 interface SettingsModalProps {
+  controlMode: ControlMode;
   settings: GameSettings;
-  personalBests: PersonalBests;
+  recordsByMode: RecordsByControlMode;
+  onSelectControlMode: (mode: ControlMode) => void;
   onChangeSettings: (next: GameSettings) => void;
-  onClearRecords: () => void;
+  onClearRecordsForMode: (mode: ControlMode) => void;
   onClose: () => void;
 }
 
@@ -16,11 +25,20 @@ const SPEED_OPTIONS: Array<{ value: RotationSpeed; label: string }> = [
   { value: 'smooth', label: 'Smooth' },
 ];
 
+function formatBestSummary(bests: PersonalBests): string {
+  if (bests.bestTimeMs === null) {
+    return 'No unassisted timed solves yet';
+  }
+  return `${formatTimeMs(bests.bestTimeMs)} · ${bests.lowestMoves} moves (${bests.timedSolvesCount} solves)`;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
+  controlMode,
   settings,
-  personalBests,
+  recordsByMode,
+  onSelectControlMode,
   onChangeSettings,
-  onClearRecords,
+  onClearRecordsForMode,
   onClose,
 }) => {
   return (
@@ -29,10 +47,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
+      data-testid="settings-modal"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[#141822] border border-white/12 p-5 sm:p-6 shadow-2xl"
+        className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl bg-[#141822] border border-white/12 p-5 sm:p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-4 border-b border-white/8">
@@ -50,6 +69,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="space-y-5 mt-5">
+          {/* Control System: Classic vs Manual */}
+          <div>
+            <label className="block text-xs font-medium text-[#cfd7e6] mb-2">
+              Control System
+            </label>
+            <div
+              className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#1a1f2c] border border-white/8"
+              role="group"
+              aria-label="Control system selector"
+              data-testid="settings-control-mode-selector"
+            >
+              <button
+                type="button"
+                aria-pressed={controlMode === 'classic'}
+                onClick={() => onSelectControlMode('classic')}
+                className={`py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  controlMode === 'classic'
+                    ? 'bg-[#2a3347] text-white'
+                    : 'text-[#8e9ab2] hover:text-white'
+                }`}
+              >
+                Classic Mode
+              </button>
+              <button
+                type="button"
+                aria-pressed={controlMode === 'manual'}
+                onClick={() => onSelectControlMode('manual')}
+                className={`py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  controlMode === 'manual'
+                    ? 'bg-[#2a3347] text-white'
+                    : 'text-[#8e9ab2] hover:text-white'
+                }`}
+              >
+                Manual Mode
+              </button>
+            </div>
+            <p className="text-[11px] text-[#8a96ae] mt-1.5 leading-relaxed">
+              {controlMode === 'manual'
+                ? 'Two-key sequential grid: pick a starting key, then a destination key (no Shift needed; hold Alt for wide turns).'
+                : 'Single-key QWE/ASD/ZXC turns with Shift for vertical columns and Alt for two-layer wide turns.'}
+            </p>
+          </div>
+
           {/* Rotation Speed */}
           <div>
             <label className="block text-xs font-medium text-[#cfd7e6] mb-2">
@@ -136,26 +198,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          {/* Personal Bests Summary & Clear */}
-          <div className="pt-4 border-t border-white/8 flex items-center justify-between gap-3">
-            <div className="text-xs text-[#8f9bb3]">
-              <p className="font-medium text-[#cfd7e6]">Timed Personal Bests</p>
-              <p className="mt-0.5 tabular-nums">
-                {personalBests.bestTimeMs !== null
-                  ? `${formatTimeMs(personalBests.bestTimeMs)} · ${personalBests.lowestMoves} moves (${personalBests.timedSolvesCount} unassisted)`
-                  : 'No unassisted timed solves recorded yet'}
-              </p>
-            </div>
-            {personalBests.bestTimeMs !== null && (
-              <button
-                type="button"
-                onClick={onClearRecords}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[#f87171] bg-[#2a171c] border border-[#f87171]/25 hover:bg-[#381d24] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                Clear
-              </button>
-            )}
+          {/* Separate Timed Personal Bests for Classic and Manual */}
+          <div className="pt-4 border-t border-white/8 space-y-3">
+            <p className="text-xs font-medium text-[#cfd7e6]">Timed Personal Bests</p>
+
+            {(['classic', 'manual'] as const).map((modeKey) => {
+              const bests = recordsByMode[modeKey];
+              const label = modeKey === 'classic' ? 'Classic Mode' : 'Manual Mode';
+              const hasRecords = bests.bestTimeMs !== null;
+              return (
+                <div
+                  key={modeKey}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-[#1a1f2c] border border-white/8 px-3 py-2.5"
+                  data-testid={`records-summary-${modeKey}`}
+                >
+                  <div className="text-xs text-[#8f9bb3] min-w-0">
+                    <p className="font-medium text-[#eef1f6] flex items-center gap-1.5">
+                      <span>{label}</span>
+                      {controlMode === modeKey && (
+                        <span className="text-[10px] font-medium text-[#60a5fa]">Active</span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 tabular-nums truncate">
+                      {formatBestSummary(bests)}
+                    </p>
+                  </div>
+                  {hasRecords && (
+                    <button
+                      type="button"
+                      onClick={() => onClearRecordsForMode(modeKey)}
+                      aria-label={`Clear ${label} personal bests`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[#f87171] bg-[#2a171c] border border-[#f87171]/25 hover:bg-[#381d24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      Clear
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

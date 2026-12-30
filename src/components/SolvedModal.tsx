@@ -15,6 +15,8 @@ export const SolvedModal: React.FC<SolvedModalProps> = ({
   onNewScramble,
   onKeepExploring,
 }) => {
+  const controlLabel = result.controlMode === 'manual' ? 'Manual Mode' : 'Classic Mode';
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
@@ -27,7 +29,9 @@ export const SolvedModal: React.FC<SolvedModalProps> = ({
         <div className="flex items-start justify-between">
           <div>
             <p className="text-xs font-medium text-[#34d399]">
-              {result.mode === 'timed' ? 'Timed Solve Complete' : 'Cube Solved'}
+              {result.mode === 'timed'
+                ? `Timed Solve · ${controlLabel}`
+                : `Cube Solved · ${controlLabel}`}
             </p>
             <h2
               id="solved-modal-title"
@@ -92,7 +96,7 @@ export const SolvedModal: React.FC<SolvedModalProps> = ({
 
         {result.mode === 'timed' && personalBests.bestTimeMs !== null && (
           <p className="mt-3 text-xs text-[#8a96ae] tabular-nums">
-            Unassisted best: {formatTimeMs(personalBests.bestTimeMs)} · {personalBests.lowestMoves} moves
+            {controlLabel} best: {formatTimeMs(personalBests.bestTimeMs)} · {personalBests.lowestMoves} moves
           </p>
         )}
 

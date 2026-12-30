@@ -323,6 +323,7 @@ test('timed mode timer starts only on first puzzle move, detects assisted solves
   // Assisted solve (using undo) must NOT overwrite unassisted PB even if faster
   let assistedRun = {
     ...createSessionFromMoves(scrambleMoves, 'timed'),
+    recordsByMode: timed.recordsByMode,
     personalBests: timed.personalBests,
   };
   assistedRun = applyPlayerMove(assistedRun, { axis: 'z', layers: [1], turns: 1 }, 20_000);
@@ -348,6 +349,18 @@ test('localStorage persistence preserves settings, personal bests, and practice 
       reducedMotion: true,
       showControlGuide: false,
       soundEnabled: true,
+    },
+    recordsByMode: {
+      classic: {
+        bestTimeMs: 12340,
+        lowestMoves: 31,
+        timedSolvesCount: 4,
+      },
+      manual: {
+        bestTimeMs: null,
+        lowestMoves: null,
+        timedSolvesCount: 0,
+      },
     },
     personalBests: {
       bestTimeMs: 12340,

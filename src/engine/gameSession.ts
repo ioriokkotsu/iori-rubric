@@ -9,11 +9,12 @@ import {
   isCubeSolved,
   validateCubeIntegrity,
 } from './cube';
+import { ControlMode } from './manualControls';
 import { IDENTITY_MAT3, IntMat3, isValidRotationMat3 } from './math';
 
 export type GameMode = 'practice' | 'timed';
 export type RotationSpeed = 'fast' | 'normal' | 'smooth';
-export type TimerStatus = 'idle' | 'ready' | 'running' | 'solved';
+export type TimerStatus = 'idle' | 'ready' | 'running' | 'paused' | 'solved';
 
 export interface GameSettings {
   readonly rotationSpeed: RotationSpeed;
@@ -28,8 +29,11 @@ export interface PersonalBests {
   readonly timedSolvesCount: number;
 }
 
+export type RecordsByControlMode = Readonly<Record<ControlMode, PersonalBests>>;
+
 export interface SolveResult {
   readonly mode: GameMode;
+  readonly controlMode: ControlMode;
   readonly elapsedMs: number;
   readonly moves: number;
   readonly assisted: boolean;
@@ -39,6 +43,7 @@ export interface SolveResult {
 
 export interface GameSession {
   readonly mode: GameMode;
+  readonly controlMode: ControlMode;
   readonly cube: CubeState;
   readonly viewRot: IntMat3;
   readonly undoStack: readonly CubeMove[];
@@ -50,6 +55,9 @@ export interface GameSession {
   readonly timerStartedAtMs: number | null;
   readonly elapsedMs: number;
   readonly lastSolveResult: SolveResult | null;
+  /** Separate personal bests for Classic Mode and Manual Mode. */
+  readonly recordsByMode: RecordsByControlMode;
+  /** Convenience mirror of recordsByMode[controlMode]. */
   readonly personalBests: PersonalBests;
   readonly settings: GameSettings;
   readonly tutorialCompleted: boolean;
@@ -68,6 +76,11 @@ export const DEFAULT_PERSONAL_BESTS: PersonalBests = {
   timedSolvesCount: 0,
 };
 
+export const DEFAULT_RECORDS_BY_MODE: RecordsByControlMode = {
+  classic: DEFAULT_PERSONAL_BESTS,
+  manual: DEFAULT_PERSONAL_BESTS,
+};
+
 export const ROTATION_SPEED_MS: Readonly<Record<RotationSpeed, number>> = {
   fast: 115,
   normal: 185,
@@ -75,10 +88,26 @@ export const ROTATION_SPEED_MS: Readonly<Record<RotationSpeed, number>> = {
 };
 
 export function createInitialSession(
-  overrides?: Partial<Pick<GameSession, 'settings' | 'personalBests' | 'tutorialCompleted'>>,
+  overrides?: Partial<
+    Pick<
+      GameSession,
+      'controlMode' | 'settings' | 'personalBests' | 'recordsByMode' | 'tutorialCompleted'
+    >
+  >,
 ): GameSession {
+  const controlMode: ControlMode = overrides?.controlMode ?? 'classic';
+  const recordsByMode: RecordsByControlMode = overrides?.recordsByMode
+    ? overrides.recordsByMode
+    : overrides?.personalBests
+    ? {
+        ...DEFAULT_RECORDS_BY_MODE,
+        [controlMode]: overrides.personalBests,
+      }
+    : DEFAULT_RECORDS_BY_MODE;
+
   return {
     mode: 'practice',
+    controlMode,
     cube: createSolvedCube(),
     viewRot: IDENTITY_MAT3,
     undoStack: [],
@@ -90,30 +119,65 @@ export function createInitialSession(
     timerStartedAtMs: null,
     elapsedMs: 0,
     lastSolveResult: null,
-    personalBests: overrides?.personalBests ?? DEFAULT_PERSONAL_BESTS,
+    recordsByMode,
+    personalBests: recordsByMode[controlMode],
     settings: overrides?.settings ?? DEFAULT_SETTINGS,
     tutorialCompleted: overrides?.tutorialCompleted ?? false,
   };
 }
 
 /**
- * Computes live elapsed solve time in milliseconds.
+ * Computes live elapsed solve time in milliseconds, accounting for paused time.
  */
 export function getCurrentElapsedMs(session: GameSession, nowMs: number): number {
   if (session.timerStatus === 'running' && session.timerStartedAtMs !== null) {
-    return Math.max(0, nowMs - session.timerStartedAtMs);
+    return Math.max(0, session.elapsedMs + (nowMs - session.timerStartedAtMs));
   }
   return session.elapsedMs;
 }
 
 /**
  * Returns true if the player has an active solve in progress that would be
- * lost by scrambling, resetting, or switching modes.
+ * lost by scrambling, resetting, or switching gameplay modes.
  */
 export function hasActiveProgress(session: GameSession): boolean {
-  if (session.timerStatus === 'running') return true;
+  if (session.timerStatus === 'running' || session.timerStatus === 'paused') return true;
   if (session.moveCount > 0 && !isCubeSolved(session.cube)) return true;
   return false;
+}
+
+/**
+ * Returns true if switching control mode (Classic <-> Manual) would contaminate
+ * an active Timed Mode solve attempt and therefore requires confirmation.
+ */
+export function needsConfirmForControlModeSwitch(session: GameSession): boolean {
+  if (session.mode !== 'timed') return false;
+  if (session.timerStatus === 'running' || session.timerStatus === 'paused') return true;
+  if (session.moveCount > 0 && !isCubeSolved(session.cube)) return true;
+  return false;
+}
+
+export function pauseSessionTimer(session: GameSession, nowMs: number): GameSession {
+  if (session.timerStatus !== 'running' || session.timerStartedAtMs === null) {
+    return session;
+  }
+  return {
+    ...session,
+    timerStatus: 'paused',
+    elapsedMs: getCurrentElapsedMs(session, nowMs),
+    timerStartedAtMs: null,
+  };
+}
+
+export function resumeSessionTimer(session: GameSession, nowMs: number): GameSession {
+  if (session.timerStatus !== 'paused') {
+    return session;
+  }
+  return {
+    ...session,
+    timerStatus: 'running',
+    timerStartedAtMs: nowMs,
+  };
 }
 
 export function startNewScramble(
@@ -168,7 +232,6 @@ export function switchGameMode(
     const base: GameSession = { ...session, mode: 'timed' };
     return startNewScramble(base, 20, rng);
   }
-  // Switching to practice keeps cube solved/clean or starts fresh in practice
   return {
     scrambleMoves: [],
     session: {
@@ -180,6 +243,50 @@ export function switchGameMode(
       assisted: false,
       lastSolveResult: null,
     },
+  };
+}
+
+/**
+ * Switches between Classic Mode and Manual Mode.
+ * - In Practice Mode: preserves current cube state, view, moveCount, and undo/redo history.
+ * - In Timed Mode: if an attempt has started (or forceNewTimedAttempt), starts a clean new
+ *   scrambled Timed attempt so records are never contaminated across control modes.
+ */
+export function switchControlMode(
+  session: GameSession,
+  nextControlMode: ControlMode,
+  rng: () => number = Math.random,
+): { session: GameSession; scrambled: boolean } {
+  if (nextControlMode === session.controlMode) {
+    return { session, scrambled: false };
+  }
+
+  const updatedBase: GameSession = {
+    ...session,
+    controlMode: nextControlMode,
+    personalBests: session.recordsByMode[nextControlMode],
+  };
+
+  if (session.mode === 'timed' && needsConfirmForControlModeSwitch(session)) {
+    const { session: freshTimed } = startNewScramble(updatedBase, 20, rng);
+    return { session: freshTimed, scrambled: true };
+  }
+
+  return { session: updatedBase, scrambled: false };
+}
+
+export function clearPersonalBestsForMode(
+  session: GameSession,
+  targetMode: ControlMode = session.controlMode,
+): GameSession {
+  const nextRecords: RecordsByControlMode = {
+    ...session.recordsByMode,
+    [targetMode]: DEFAULT_PERSONAL_BESTS,
+  };
+  return {
+    ...session,
+    recordsByMode: nextRecords,
+    personalBests: nextRecords[session.controlMode],
   };
 }
 
@@ -201,10 +308,17 @@ function finalizeIfSolved(
   nextAssisted: boolean,
   nextTimerStatus: TimerStatus,
   nextTimerStartedAtMs: number | null,
+  accumulatedElapsedMs: number,
   nowMs: number,
 ): Pick<
   GameSession,
-  'timerStatus' | 'timerStartedAtMs' | 'elapsedMs' | 'lastSolveResult' | 'personalBests' | 'isScrambledSession'
+  | 'timerStatus'
+  | 'timerStartedAtMs'
+  | 'elapsedMs'
+  | 'lastSolveResult'
+  | 'recordsByMode'
+  | 'personalBests'
+  | 'isScrambledSession'
 > {
   const solved = isCubeSolved(nextCube);
   const shouldCelebrate =
@@ -213,48 +327,53 @@ function finalizeIfSolved(
     (session.isScrambledSession || session.mode === 'practice');
 
   if (!shouldCelebrate) {
-    const elapsed =
-      nextTimerStatus === 'running' && nextTimerStartedAtMs !== null
-        ? Math.max(0, nowMs - nextTimerStartedAtMs)
-        : 0;
     return {
       timerStatus: nextTimerStatus,
       timerStartedAtMs: nextTimerStartedAtMs,
-      elapsedMs: elapsed,
+      elapsedMs: accumulatedElapsedMs,
       lastSolveResult: null,
-      personalBests: session.personalBests,
+      recordsByMode: session.recordsByMode,
+      personalBests: session.recordsByMode[session.controlMode],
       isScrambledSession: session.isScrambledSession,
     };
   }
 
   const finalElapsedMs =
-    nextTimerStartedAtMs !== null ? Math.max(0, nowMs - nextTimerStartedAtMs) : 0;
+    nextTimerStartedAtMs !== null
+      ? Math.max(0, accumulatedElapsedMs + (nowMs - nextTimerStartedAtMs))
+      : accumulatedElapsedMs;
 
-  let personalBests = session.personalBests;
+  let recordsByMode = session.recordsByMode;
+  let activeBest = recordsByMode[session.controlMode];
   let isNewBestTime = false;
   let isNewLowestMoves = false;
 
-  // Record unassisted personal bests strictly in Timed Mode
+  // Record unassisted personal bests strictly in Timed Mode for the active control mode
   if (session.mode === 'timed' && session.isScrambledSession) {
     if (!nextAssisted) {
-      const prevBestTime = personalBests.bestTimeMs;
-      const prevLowestMoves = personalBests.lowestMoves;
+      const prevBestTime = activeBest.bestTimeMs;
+      const prevLowestMoves = activeBest.lowestMoves;
       if (prevBestTime === null || finalElapsedMs < prevBestTime) {
         isNewBestTime = true;
       }
       if (prevLowestMoves === null || nextMoveCount < prevLowestMoves) {
         isNewLowestMoves = true;
       }
-      personalBests = {
+      activeBest = {
         bestTimeMs: isNewBestTime ? finalElapsedMs : prevBestTime,
         lowestMoves: isNewLowestMoves ? nextMoveCount : prevLowestMoves,
-        timedSolvesCount: personalBests.timedSolvesCount + 1,
+        timedSolvesCount: activeBest.timedSolvesCount + 1,
+      };
+      recordsByMode = {
+        ...recordsByMode,
+        [session.controlMode]: activeBest,
       };
     }
   }
 
   const result: SolveResult = {
     mode: session.mode,
+    controlMode: session.controlMode,
     elapsedMs: finalElapsedMs,
     moves: nextMoveCount,
     assisted: session.mode === 'timed' ? nextAssisted : false,
@@ -267,7 +386,8 @@ function finalizeIfSolved(
     timerStartedAtMs: null,
     elapsedMs: finalElapsedMs,
     lastSolveResult: result,
-    personalBests,
+    recordsByMode,
+    personalBests: activeBest,
     isScrambledSession: false,
   };
 }
@@ -288,8 +408,12 @@ export function applyPlayerMove(
 
   let nextTimerStatus = session.timerStatus;
   let nextTimerStartedAtMs = session.timerStartedAtMs;
+  const baseElapsedMs = session.elapsedMs;
 
   if (session.mode === 'timed' && session.timerStatus === 'ready') {
+    nextTimerStatus = 'running';
+    nextTimerStartedAtMs = nowMs;
+  } else if (session.mode === 'timed' && session.timerStatus === 'paused') {
     nextTimerStatus = 'running';
     nextTimerStartedAtMs = nowMs;
   }
@@ -301,6 +425,7 @@ export function applyPlayerMove(
     session.assisted,
     nextTimerStatus,
     nextTimerStartedAtMs,
+    baseElapsedMs,
     nowMs,
   );
 
@@ -335,7 +460,10 @@ export function undoPlayerMove(
   const nextMoveCount = Math.max(0, session.moveCount - 1);
   const nextAssisted =
     session.assisted ||
-    (session.mode === 'timed' && (session.timerStatus === 'running' || session.isScrambledSession));
+    (session.mode === 'timed' &&
+      (session.timerStatus === 'running' ||
+        session.timerStatus === 'paused' ||
+        session.isScrambledSession));
 
   const completion = finalizeIfSolved(
     session,
@@ -344,6 +472,7 @@ export function undoPlayerMove(
     nextAssisted,
     session.timerStatus === 'solved' ? 'idle' : session.timerStatus,
     session.timerStatus === 'solved' ? null : session.timerStartedAtMs,
+    session.elapsedMs,
     nowMs,
   );
 
@@ -379,7 +508,10 @@ export function redoPlayerMove(
   const nextMoveCount = session.moveCount + 1;
   const nextAssisted =
     session.assisted ||
-    (session.mode === 'timed' && (session.timerStatus === 'running' || session.isScrambledSession));
+    (session.mode === 'timed' &&
+      (session.timerStatus === 'running' ||
+        session.timerStatus === 'paused' ||
+        session.isScrambledSession));
 
   let nextTimerStatus = session.timerStatus;
   let nextTimerStartedAtMs = session.timerStartedAtMs;
@@ -395,6 +527,7 @@ export function redoPlayerMove(
     nextAssisted,
     nextTimerStatus,
     nextTimerStartedAtMs,
+    session.elapsedMs,
     nowMs,
   );
 
@@ -424,23 +557,34 @@ export function formatTimeMs(ms: number): string {
   return `${mm}:${ss}.${tenths}`;
 }
 
-// --- Persistence (localStorage) ---
+// --- Persistence (localStorage with V1 -> V2 seamless Classic records migration) ---
 
 export const STORAGE_KEY_V1 = 'iorirubric_state_v1';
 
-export interface PersistedPayload {
-  readonly version: 1;
+interface SavedPracticeState {
+  readonly cube: CubeState;
+  readonly viewRot: IntMat3;
+  readonly undoStack: readonly CubeMove[];
+  readonly redoStack: readonly CubeMove[];
+  readonly moveCount: number;
+  readonly isScrambledSession: boolean;
+}
+
+export interface PersistedPayloadV2 {
+  readonly version: 2;
+  readonly controlMode: ControlMode;
   readonly settings: GameSettings;
-  readonly personalBests: PersonalBests;
+  readonly recordsByMode: RecordsByControlMode;
   readonly tutorialCompleted: boolean;
-  readonly savedPractice: {
-    readonly cube: CubeState;
-    readonly viewRot: IntMat3;
-    readonly undoStack: readonly CubeMove[];
-    readonly redoStack: readonly CubeMove[];
-    readonly moveCount: number;
-    readonly isScrambledSession: boolean;
-  } | null;
+  readonly savedPractice: SavedPracticeState | null;
+}
+
+interface LegacyPersistedPayloadV1 {
+  readonly version: 1;
+  readonly settings?: Partial<GameSettings>;
+  readonly personalBests?: Partial<PersonalBests>;
+  readonly tutorialCompleted?: boolean;
+  readonly savedPractice?: SavedPracticeState | null;
 }
 
 export interface StorageLike {
@@ -449,11 +593,29 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
+function sanitizePersonalBests(raw?: Partial<PersonalBests> | null): PersonalBests {
+  return {
+    bestTimeMs:
+      typeof raw?.bestTimeMs === 'number' && raw.bestTimeMs >= 0
+        ? raw.bestTimeMs
+        : null,
+    lowestMoves:
+      typeof raw?.lowestMoves === 'number' && raw.lowestMoves > 0
+        ? raw.lowestMoves
+        : null,
+    timedSolvesCount:
+      typeof raw?.timedSolvesCount === 'number' && raw.timedSolvesCount >= 0
+        ? raw.timedSolvesCount
+        : 0,
+  };
+}
+
 export function serializeSessionForStorage(session: GameSession): string {
-  const payload: PersistedPayload = {
-    version: 1,
+  const payload: PersistedPayloadV2 = {
+    version: 2,
+    controlMode: session.controlMode,
     settings: session.settings,
-    personalBests: session.personalBests,
+    recordsByMode: session.recordsByMode,
     tutorialCompleted: session.tutorialCompleted,
     savedPractice:
       session.mode === 'practice'
@@ -475,8 +637,10 @@ export function loadSessionFromStorage(storage: StorageLike | null): GameSession
   try {
     const raw = storage.getItem(STORAGE_KEY_V1);
     if (!raw) return createInitialSession();
-    const parsed = JSON.parse(raw) as Partial<PersistedPayload>;
-    if (!parsed || parsed.version !== 1) return createInitialSession();
+    const parsed = JSON.parse(raw) as Partial<PersistedPayloadV2> | LegacyPersistedPayloadV1;
+    if (!parsed || (parsed.version !== 1 && parsed.version !== 2)) {
+      return createInitialSession();
+    }
 
     const settings: GameSettings = {
       rotationSpeed:
@@ -493,27 +657,30 @@ export function loadSessionFromStorage(storage: StorageLike | null): GameSession
       soundEnabled: Boolean(parsed.settings?.soundEnabled),
     };
 
-    const personalBests: PersonalBests = {
-      bestTimeMs:
-        typeof parsed.personalBests?.bestTimeMs === 'number' &&
-        parsed.personalBests.bestTimeMs >= 0
-          ? parsed.personalBests.bestTimeMs
-          : null,
-      lowestMoves:
-        typeof parsed.personalBests?.lowestMoves === 'number' &&
-        parsed.personalBests.lowestMoves > 0
-          ? parsed.personalBests.lowestMoves
-          : null,
-      timedSolvesCount:
-        typeof parsed.personalBests?.timedSolvesCount === 'number' &&
-        parsed.personalBests.timedSolvesCount >= 0
-          ? parsed.personalBests.timedSolvesCount
-          : 0,
-    };
+    let controlMode: ControlMode = 'classic';
+    let recordsByMode: RecordsByControlMode = DEFAULT_RECORDS_BY_MODE;
+
+    if (parsed.version === 2) {
+      const p2 = parsed as Partial<PersistedPayloadV2>;
+      controlMode = p2.controlMode === 'manual' ? 'manual' : 'classic';
+      recordsByMode = {
+        classic: sanitizePersonalBests(p2.recordsByMode?.classic),
+        manual: sanitizePersonalBests(p2.recordsByMode?.manual),
+      };
+    } else {
+      // Seamless migration of V1 Classic personal bests
+      const p1 = parsed as LegacyPersistedPayloadV1;
+      controlMode = 'classic';
+      recordsByMode = {
+        classic: sanitizePersonalBests(p1.personalBests),
+        manual: DEFAULT_PERSONAL_BESTS,
+      };
+    }
 
     const base = createInitialSession({
+      controlMode,
       settings,
-      personalBests,
+      recordsByMode,
       tutorialCompleted: Boolean(parsed.tutorialCompleted),
     });
 
@@ -558,8 +725,9 @@ export function saveSessionToStorage(
 export function createSessionFromMoves(
   moves: readonly CubeMove[],
   mode: GameMode = 'practice',
+  controlMode: ControlMode = 'classic',
 ): GameSession {
-  const base = createInitialSession();
+  const base = createInitialSession({ controlMode });
   return {
     ...base,
     mode,

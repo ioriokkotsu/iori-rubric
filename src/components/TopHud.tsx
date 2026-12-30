@@ -7,9 +7,11 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { GameMode, PersonalBests, TimerStatus, formatTimeMs } from '../engine/gameSession';
+import { ControlMode } from '../engine/manualControls';
 
 interface TopHudProps {
   mode: GameMode;
+  controlMode: ControlMode;
   moveCount: number;
   timerStatus: TimerStatus;
   displayElapsedMs: number;
@@ -26,6 +28,7 @@ interface TopHudProps {
 
 export const TopHud: React.FC<TopHudProps> = ({
   mode,
+  controlMode,
   moveCount,
   timerStatus,
   displayElapsedMs,
@@ -39,17 +42,18 @@ export const TopHud: React.FC<TopHudProps> = ({
   onOpenHelp,
   onOpenSettings,
 }) => {
+  const controlLabel = controlMode === 'manual' ? 'Manual' : 'Classic';
   const bestSummary =
     personalBests.bestTimeMs !== null
-      ? `Best ${formatTimeMs(personalBests.bestTimeMs)}${
+      ? `${controlLabel} Best ${formatTimeMs(personalBests.bestTimeMs)}${
           personalBests.lowestMoves !== null ? ` · ${personalBests.lowestMoves} moves` : ''
         }`
-      : 'No timed best yet';
+      : `${controlLabel} · No timed best yet`;
 
   return (
     <header className="fixed top-0 left-0 right-0 z-20 pointer-events-none px-3 pt-2.5 sm:px-6 sm:pt-4">
       <div className="max-w-6xl mx-auto flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 sm:gap-4">
-        {/* Left: Brand + Mode selector */}
+        {/* Left: Brand + Gameplay Mode selector */}
         <div className="flex items-center gap-2 sm:gap-4 pointer-events-auto min-w-0">
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <svg
@@ -129,6 +133,8 @@ export const TopHud: React.FC<TopHudProps> = ({
                   className={`font-mono tabular-nums text-lg sm:text-2xl font-semibold tracking-tight ${
                     timerStatus === 'solved'
                       ? 'text-[#34d399]'
+                      : timerStatus === 'paused'
+                      ? 'text-[#f59e0b]'
                       : timerStatus === 'running'
                       ? 'text-[#f4f6fa]'
                       : 'text-[#9aa6be]'
@@ -155,6 +161,10 @@ export const TopHud: React.FC<TopHudProps> = ({
               </span>
             )}
 
+            {mode === 'timed' && timerStatus === 'paused' && (
+              <span className="text-xs font-medium text-[#f59e0b]">Paused</span>
+            )}
+
             {mode === 'timed' && assisted && (
               <span
                 className="text-xs font-medium text-[#f59e0b]"
@@ -171,7 +181,7 @@ export const TopHud: React.FC<TopHudProps> = ({
           >
             {mode === 'timed' && timerStatus === 'ready' ? (
               <>
-                <span>First turn starts timer</span>
+                <span>First completed turn starts timer</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">{bestSummary}</span>
               </>

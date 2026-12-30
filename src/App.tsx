@@ -5,28 +5,40 @@ import {
   ScreenMove,
   ViewDirection,
   applyViewTurn,
+  extractGridKey,
   projectScreenMoveToCube,
   resolveGridKeyMove,
   resolveKeyboardEvent,
   resolveViewTurn,
 } from './engine/controls';
+import {
+  ControlMode,
+  GRID_KEY_FRONT_COORD,
+  ManualPendingSelection,
+  handleManualAltChange,
+  stepManualInput,
+} from './engine/manualControls';
 import { isCubeSolved } from './engine/cube';
 import { IDENTITY_MAT3 } from './engine/math';
 import {
-  DEFAULT_PERSONAL_BESTS,
   GameMode,
   GameSession,
   GameSettings,
   ROTATION_SPEED_MS,
   applyPlayerMove,
   applyViewRotationToSession,
+  clearPersonalBestsForMode,
   getCurrentElapsedMs,
   hasActiveProgress,
   loadSessionFromStorage,
+  needsConfirmForControlModeSwitch,
+  pauseSessionTimer,
   redoPlayerMove,
   resetToSolved,
+  resumeSessionTimer,
   saveSessionToStorage,
   startNewScramble,
+  switchControlMode,
   switchGameMode,
   undoPlayerMove,
 } from './engine/gameSession';
@@ -35,14 +47,15 @@ import { CubeScene } from './renderer/CubeScene';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopHud } from './components/TopHud';
 import { KeyboardGuide } from './components/KeyboardGuide';
-import { TUTORIAL_STEPS, TutorialBanner } from './components/TutorialBanner';
+import { TutorialBanner, getTutorialSteps } from './components/TutorialBanner';
 import { HelpModal } from './components/HelpModal';
 import { SettingsModal } from './components/SettingsModal';
+import { PauseModal } from './components/PauseModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { SolvedModal } from './components/SolvedModal';
 
 type ScreenPhase = 'title' | 'playing';
-type ActiveModal = 'none' | 'help' | 'settings' | 'solved';
+type ActiveModal = 'none' | 'help' | 'settings' | 'pause' | 'solved';
 
 interface PendingConfirm {
   title: string;
@@ -78,9 +91,10 @@ export default function App() {
   const [tutorialStep, setTutorialStep] = useState(0);
   const [tutorialStepDone, setTutorialStepDone] = useState(false);
 
-  // Live visual feedback states for the 3x3 keyboard guide
+  // Live visual feedback states for the 3x3 keyboard guide & Manual Mode two-key sequence
   const [physicalMods, setPhysicalMods] = useState<ModifierState>({ shift: false, alt: false });
   const [touchMods, setTouchMods] = useState<ModifierState>({ shift: false, alt: false });
+  const [manualPending, setManualPending] = useState<ManualPendingSelection | null>(null);
   const [activeKey, setActiveKey] = useState<GridKey | null>(null);
   const [activeViewDir, setActiveViewDir] = useState<ViewDirection | null>(null);
 
@@ -94,7 +108,9 @@ export default function App() {
   const phaseRef = useRef<ScreenPhase>(phase);
   const activeModalRef = useRef<ActiveModal>(activeModal);
   const pendingConfirmRef = useRef<PendingConfirm | null>(pendingConfirm);
+  const physicalModsRef = useRef<ModifierState>(physicalMods);
   const touchModsRef = useRef<ModifierState>(touchMods);
+  const manualPendingRef = useRef<ManualPendingSelection | null>(manualPending);
   const tutorialOpenRef = useRef<boolean>(tutorialOpen);
   const tutorialStepRef = useRef<number>(tutorialStep);
   const activeKeyTimerRef = useRef<number>(0);
@@ -104,7 +120,9 @@ export default function App() {
   phaseRef.current = phase;
   activeModalRef.current = activeModal;
   pendingConfirmRef.current = pendingConfirm;
+  physicalModsRef.current = physicalMods;
   touchModsRef.current = touchMods;
+  manualPendingRef.current = manualPending;
   tutorialOpenRef.current = tutorialOpen;
   tutorialStepRef.current = tutorialStep;
 
@@ -119,6 +137,8 @@ export default function App() {
       document.body.dataset.state = 'title';
     } else if (activeModal === 'solved') {
       document.body.dataset.state = 'solved';
+    } else if (activeModal === 'pause') {
+      document.body.dataset.state = 'paused';
     } else {
       document.body.dataset.state = 'playing';
     }
@@ -129,7 +149,7 @@ export default function App() {
     soundFx.setEnabled(session.settings.soundEnabled);
   }, [session.settings.soundEnabled]);
 
-  // Persist settings, personal bests, tutorial completion, and practice progress
+  // Persist settings, control mode, separate records, tutorial completion, and practice progress
   useEffect(() => {
     saveSessionToStorage(session, window.localStorage);
   }, [session]);
@@ -160,6 +180,18 @@ export default function App() {
     });
   }, [session.settings.rotationSpeed, session.settings.reducedMotion]);
 
+  // Sync Manual Mode 3D starting-position highlight on the visible front face
+  useEffect(() => {
+    if (phase !== 'playing' || session.controlMode !== 'manual' || !manualPending) {
+      sceneRef.current?.setSelectedPositionHighlight(null, false);
+      return;
+    }
+    sceneRef.current?.setSelectedPositionHighlight(
+      GRID_KEY_FRONT_COORD[manualPending.startKey],
+      manualPending.wide,
+    );
+  }, [phase, session.controlMode, manualPending]);
+
   // Update timer readout at 10Hz ONLY when Timed Mode is actively running
   useEffect(() => {
     if (session.timerStatus !== 'running') {
@@ -172,6 +204,13 @@ export default function App() {
     }, 100);
     return () => window.clearInterval(id);
   }, [session.timerStatus, session.timerStartedAtMs, session.elapsedMs]);
+
+  const clearManualPending = useCallback(() => {
+    manualPendingRef.current = null;
+    setManualPending(null);
+    sceneRef.current?.setSelectedPositionHighlight(null, false);
+    sceneRef.current?.setPreviewHighlight(null);
+  }, []);
 
   const flashGridKey = useCallback((key: GridKey) => {
     window.clearTimeout(activeKeyTimerRef.current);
@@ -188,13 +227,38 @@ export default function App() {
   const checkTutorialProgress = useCallback(
     (category: 'horizontal' | 'vertical' | 'front' | 'wide' | 'view') => {
       if (!tutorialOpenRef.current) return;
-      const stepDef = TUTORIAL_STEPS[tutorialStepRef.current];
+      const steps = getTutorialSteps(sessionRef.current.controlMode);
+      const stepDef = steps[tutorialStepRef.current];
       if (stepDef && stepDef.id === category) {
         setTutorialStepDone(true);
       }
     },
     [],
   );
+
+  const openModalSafely = useCallback(
+    (modal: Exclude<ActiveModal, 'none'>) => {
+      clearManualPending();
+      if (modal === 'pause') {
+        const paused = pauseSessionTimer(sessionRef.current, performance.now());
+        if (paused !== sessionRef.current) {
+          sessionRef.current = paused;
+          setSession(paused);
+        }
+      }
+      setActiveModal(modal);
+    },
+    [clearManualPending],
+  );
+
+  const closeModalAndResume = useCallback(() => {
+    setActiveModal('none');
+    if (sessionRef.current.timerStatus === 'paused') {
+      const resumed = resumeSessionTimer(sessionRef.current, performance.now());
+      sessionRef.current = resumed;
+      setSession(resumed);
+    }
+  }, []);
 
   const executeScreenMove = useCallback(
     (screenMove: ScreenMove) => {
@@ -211,16 +275,38 @@ export default function App() {
       checkTutorialProgress(screenMove.category);
 
       if (next.lastSolveResult) {
+        clearManualPending();
         sceneRef.current?.triggerSolvedPulse();
         soundFx.playSolved();
         setActiveModal('solved');
       }
     },
-    [flashGridKey, checkTutorialProgress],
+    [flashGridKey, checkTutorialProgress, clearManualPending],
+  );
+
+  const handleManualGridKeyPress = useCallback(
+    (key: GridKey, effectiveAlt: boolean) => {
+      const outcome = stepManualInput(manualPendingRef.current, key, effectiveAlt);
+      if (outcome.status === 'selected') {
+        manualPendingRef.current = outcome.pending;
+        setManualPending(outcome.pending);
+        return;
+      }
+      if (outcome.status === 'resolved') {
+        clearManualPending();
+        executeScreenMove(outcome.move);
+        return;
+      }
+      if (outcome.status === 'cancelled') {
+        clearManualPending();
+      }
+    },
+    [clearManualPending, executeScreenMove],
   );
 
   const executeViewDirection = useCallback(
     (dir: ViewDirection) => {
+      clearManualPending();
       const current = sessionRef.current;
       const viewTurn = resolveViewTurn(dir);
       const nextView = applyViewTurn(current.viewRot, viewTurn);
@@ -233,19 +319,21 @@ export default function App() {
       soundFx.playViewRotate();
       checkTutorialProgress('view');
     },
-    [flashViewDir, checkTutorialProgress],
+    [clearManualPending, flashViewDir, checkTutorialProgress],
   );
 
   const executeResetView = useCallback(() => {
+    clearManualPending();
     const current = sessionRef.current;
     const next = applyViewRotationToSession(current, IDENTITY_MAT3);
     sessionRef.current = next;
     setSession(next);
     sceneRef.current?.enqueueViewTurn(IDENTITY_MAT3);
     soundFx.playViewRotate();
-  }, []);
+  }, [clearManualPending]);
 
   const executeUndo = useCallback(() => {
+    clearManualPending();
     const current = sessionRef.current;
     const { session: next, inverseMove } = undoPlayerMove(current, performance.now());
     if (!inverseMove) return;
@@ -260,9 +348,10 @@ export default function App() {
       soundFx.playSolved();
       setActiveModal('solved');
     }
-  }, []);
+  }, [clearManualPending]);
 
   const executeRedo = useCallback(() => {
+    clearManualPending();
     const current = sessionRef.current;
     const { session: next, move } = redoPlayerMove(current, performance.now());
     if (!move) return;
@@ -277,9 +366,10 @@ export default function App() {
       soundFx.playSolved();
       setActiveModal('solved');
     }
-  }, []);
+  }, [clearManualPending]);
 
   const performScrambleNow = useCallback(() => {
+    clearManualPending();
     const current = sessionRef.current;
     const { session: next } = startNewScramble(current, 20);
     sessionRef.current = next;
@@ -288,9 +378,10 @@ export default function App() {
     setDisplayElapsedMs(0);
     sceneRef.current?.syncImmediate(next.cube, next.viewRot);
     soundFx.playTurn(true);
-  }, []);
+  }, [clearManualPending]);
 
   const requestNewScramble = useCallback(() => {
+    clearManualPending();
     if (hasActiveProgress(sessionRef.current)) {
       setPendingConfirm({
         title: 'Start a new scramble?',
@@ -304,9 +395,10 @@ export default function App() {
       return;
     }
     performScrambleNow();
-  }, [performScrambleNow]);
+  }, [clearManualPending, performScrambleNow]);
 
   const performResetCubeNow = useCallback(() => {
+    clearManualPending();
     const next = resetToSolved(sessionRef.current);
     sessionRef.current = next;
     setSession(next);
@@ -314,9 +406,10 @@ export default function App() {
     setDisplayElapsedMs(0);
     sceneRef.current?.syncImmediate(next.cube, next.viewRot);
     soundFx.playUndo();
-  }, []);
+  }, [clearManualPending]);
 
   const requestResetCube = useCallback(() => {
+    clearManualPending();
     if (hasActiveProgress(sessionRef.current)) {
       setPendingConfirm({
         title: 'Reset cube to solved?',
@@ -330,21 +423,26 @@ export default function App() {
       return;
     }
     performResetCubeNow();
-  }, [performResetCubeNow]);
+  }, [clearManualPending, performResetCubeNow]);
 
-  const performSwitchMode = useCallback((nextMode: GameMode) => {
-    const current = sessionRef.current;
-    if (current.mode === nextMode) return;
-    const { session: next } = switchGameMode(current, nextMode);
-    sessionRef.current = next;
-    setSession(next);
-    setActiveModal('none');
-    setDisplayElapsedMs(0);
-    sceneRef.current?.syncImmediate(next.cube, next.viewRot);
-  }, []);
+  const performSwitchMode = useCallback(
+    (nextMode: GameMode) => {
+      clearManualPending();
+      const current = sessionRef.current;
+      if (current.mode === nextMode) return;
+      const { session: next } = switchGameMode(current, nextMode);
+      sessionRef.current = next;
+      setSession(next);
+      setActiveModal('none');
+      setDisplayElapsedMs(0);
+      sceneRef.current?.syncImmediate(next.cube, next.viewRot);
+    },
+    [clearManualPending],
+  );
 
   const requestSwitchMode = useCallback(
     (nextMode: GameMode) => {
+      clearManualPending();
       if (sessionRef.current.mode === nextMode) return;
       if (hasActiveProgress(sessionRef.current)) {
         setPendingConfirm({
@@ -363,15 +461,67 @@ export default function App() {
       }
       performSwitchMode(nextMode);
     },
-    [performSwitchMode],
+    [clearManualPending, performSwitchMode],
+  );
+
+  const performSwitchControlMode = useCallback(
+    (nextControlMode: ControlMode) => {
+      clearManualPending();
+      setTouchMods({ shift: false, alt: false });
+      const current = sessionRef.current;
+      if (current.controlMode === nextControlMode) return;
+      const { session: next, scrambled } = switchControlMode(current, nextControlMode);
+      sessionRef.current = next;
+      setSession(next);
+      if (tutorialOpenRef.current) {
+        setTutorialStep(0);
+        setTutorialStepDone(false);
+      }
+      if (scrambled) {
+        setActiveModal('none');
+        setDisplayElapsedMs(0);
+        sceneRef.current?.syncImmediate(next.cube, next.viewRot);
+      }
+    },
+    [clearManualPending],
+  );
+
+  const requestSwitchControlMode = useCallback(
+    (nextControlMode: ControlMode) => {
+      clearManualPending();
+      if (sessionRef.current.controlMode === nextControlMode) return;
+      if (needsConfirmForControlModeSwitch(sessionRef.current)) {
+        const label = nextControlMode === 'manual' ? 'Manual Mode' : 'Classic Mode';
+        setPendingConfirm({
+          title: `Switch to ${label}?`,
+          message:
+            'Changing control modes during an active timed solve will start a fresh timed scramble so records stay separate and fair.',
+          confirmLabel: `Switch & Scramble`,
+          action: () => {
+            setPendingConfirm(null);
+            performSwitchControlMode(nextControlMode);
+          },
+        });
+        return;
+      }
+      performSwitchControlMode(nextControlMode);
+    },
+    [clearManualPending, performSwitchControlMode],
   );
 
   const handleStartPlay = useCallback(() => {
+    clearManualPending();
     setPhase('playing');
     document.body.dataset.state = 'playing';
-  }, []);
+    if (sessionRef.current.timerStatus === 'paused') {
+      const resumed = resumeSessionTimer(sessionRef.current, performance.now());
+      sessionRef.current = resumed;
+      setSession(resumed);
+    }
+  }, [clearManualPending]);
 
   const handleStartTutorial = useCallback(() => {
+    clearManualPending();
     setPhase('playing');
     document.body.dataset.state = 'playing';
     setTutorialOpen(true);
@@ -383,10 +533,11 @@ export default function App() {
         ? prev
         : { ...prev, settings: { ...prev.settings, showControlGuide: true } },
     );
-  }, []);
+  }, [clearManualPending]);
 
   const handleTutorialNext = useCallback(() => {
-    if (tutorialStepRef.current >= TUTORIAL_STEPS.length - 1) {
+    const steps = getTutorialSteps(sessionRef.current.controlMode);
+    if (tutorialStepRef.current >= steps.length - 1) {
       setTutorialOpen(false);
       setSession((prev) => ({ ...prev, tutorialCompleted: true }));
     } else {
@@ -399,36 +550,62 @@ export default function App() {
     setSession((prev) => ({ ...prev, settings: nextSettings }));
   }, []);
 
-  const handleClearRecords = useCallback(() => {
-    setSession((prev) => ({ ...prev, personalBests: DEFAULT_PERSONAL_BESTS }));
+  const handleClearRecordsForMode = useCallback((mode: ControlMode) => {
+    setSession((prev) => clearPersonalBestsForMode(prev, mode));
   }, []);
+
+  const handleToggleTouchAlt = useCallback(() => {
+    setTouchMods((prev) => {
+      const nextTouchAlt = !prev.alt;
+      const nextEffectiveAlt = physicalModsRef.current.alt || nextTouchAlt;
+      if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
+        const reconciled = handleManualAltChange(manualPendingRef.current, nextEffectiveAlt);
+        if (!reconciled) {
+          clearManualPending();
+        }
+      }
+      return { ...prev, alt: nextTouchAlt };
+    });
+  }, [clearManualPending]);
 
   const handleTriggerGridKeyFromUI = useCallback(
     (key: GridKey) => {
       const mods: ModifierState = {
-        shift: physicalMods.shift || touchModsRef.current.shift,
-        alt: physicalMods.alt || touchModsRef.current.alt,
+        shift: physicalModsRef.current.shift || touchModsRef.current.shift,
+        alt: physicalModsRef.current.alt || touchModsRef.current.alt,
       };
+      if (sessionRef.current.controlMode === 'manual') {
+        handleManualGridKeyPress(key, mods.alt);
+        return;
+      }
       const move = resolveGridKeyMove(key, mods);
       if (move) {
         executeScreenMove(move);
       }
     },
-    [physicalMods.shift, physicalMods.alt, executeScreenMove],
+    [handleManualGridKeyPress, executeScreenMove],
   );
 
   const handleExecuteShortcutFromHelp = useCallback(
     (key: GridKey, mods: ModifierState) => {
       const move = resolveGridKeyMove(key, mods);
       if (move) {
-        setActiveModal('none');
+        closeModalAndResume();
         executeScreenMove(move);
       }
     },
-    [executeScreenMove],
+    [closeModalAndResume, executeScreenMove],
   );
 
-  // Global keyboard handler (supports both left/right modifiers, never hijacks inputs or unrelated OS/browser shortcuts)
+  const handleExecuteScreenMoveFromHelp = useCallback(
+    (move: ScreenMove) => {
+      closeModalAndResume();
+      executeScreenMove(move);
+    },
+    [closeModalAndResume, executeScreenMove],
+  );
+
+  // Global keyboard handler supporting both Classic Mode and Manual Mode with full input safety
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
@@ -439,6 +616,14 @@ export default function App() {
       }
       if (e.key === 'Alt' || e.altKey) {
         setPhysicalMods((prev) => (prev.alt ? prev : { ...prev, alt: true }));
+        // If Alt is pressed mid-single Manual sequence, cancel the single selection safely
+        if (
+          sessionRef.current.controlMode === 'manual' &&
+          manualPendingRef.current &&
+          !manualPendingRef.current.wide
+        ) {
+          clearManualPending();
+        }
       }
 
       // Title screen start handshake: Enter or Space enters gameplay
@@ -450,18 +635,26 @@ export default function App() {
         return;
       }
 
-      // Escape dismisses confirmation or modal cleanly
+      // Escape priority:
+      // 1. Confirmation dialog -> cancel confirm
+      // 2. Active modal -> close modal (and resume paused timer)
+      // 3. Pending Manual sequence -> cancel pending sequence ONLY (before pause menu)
+      // 4. Otherwise -> open Pause menu (and pause Timed timer if running)
       if (e.key === 'Escape') {
+        e.preventDefault();
         if (pendingConfirmRef.current) {
-          e.preventDefault();
           setPendingConfirm(null);
           return;
         }
         if (activeModalRef.current !== 'none') {
-          e.preventDefault();
-          setActiveModal('none');
+          closeModalAndResume();
           return;
         }
+        if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
+          clearManualPending();
+          return;
+        }
+        openModalSafely('pause');
         return;
       }
 
@@ -470,8 +663,100 @@ export default function App() {
         return;
       }
 
+      const mode = sessionRef.current.controlMode;
+
+      // Manual Mode keyboard pipeline
+      if (mode === 'manual') {
+        const gridKey = extractGridKey({ code: e.code, key: e.key });
+
+        // Ignore OS key repeat strictly; still suppress defaults for handled keys
+        if (e.repeat) {
+          if (
+            gridKey ||
+            e.key.startsWith('Arrow') ||
+            e.code === 'Space' ||
+            ((e.ctrlKey || e.metaKey) &&
+              (e.code === 'KeyZ' || e.code === 'KeyY'))
+          ) {
+            e.preventDefault();
+          }
+          return;
+        }
+
+        // Preserve Ctrl+Z / Ctrl+Y undo & redo
+        if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+          const lower = e.key.toLowerCase();
+          if (e.code === 'KeyZ' || lower === 'z') {
+            e.preventDefault();
+            if (e.shiftKey) {
+              executeRedo();
+            } else {
+              executeUndo();
+            }
+            return;
+          }
+          if (e.code === 'KeyY' || lower === 'y') {
+            e.preventDefault();
+            executeRedo();
+            return;
+          }
+          return;
+        }
+
+        // Preserve Arrow-key whole-cube viewing rotation (clears pending sequence)
+        if (!e.altKey && !e.ctrlKey && !e.metaKey) {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            executeViewDirection('left');
+            return;
+          }
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            executeViewDirection('right');
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            executeViewDirection('up');
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            executeViewDirection('down');
+            return;
+          }
+        }
+
+        // Preserve Space scramble
+        if (
+          (e.code === 'Space' || e.key === ' ') &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey
+        ) {
+          e.preventDefault();
+          requestNewScramble();
+          return;
+        }
+
+        // Manual Mode sequential grid keys (no Shift allowed; Alt held for wide turns)
+        if (gridKey && !e.ctrlKey && !e.metaKey) {
+          if (e.shiftKey) {
+            // Unspecified combination in Manual Mode -> do nothing
+            return;
+          }
+          e.preventDefault();
+          const effectiveAlt = e.altKey || touchModsRef.current.alt;
+          handleManualGridKeyPress(gridKey, effectiveAlt);
+          return;
+        }
+
+        return;
+      }
+
+      // Classic Mode keyboard pipeline (preserved identically)
       if (e.repeat) {
-        // Prevent accidental repeat turns while holding keys; still suppress default for handled keys
         const repeatedAction = resolveKeyboardEvent(e);
         if (repeatedAction) e.preventDefault();
         return;
@@ -506,34 +791,54 @@ export default function App() {
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift' || !e.shiftKey) {
-        setPhysicalMods((prev) => (prev.shift !== e.shiftKey ? { ...prev, shift: e.shiftKey } : prev));
+        setPhysicalMods((prev) =>
+          prev.shift !== e.shiftKey ? { ...prev, shift: e.shiftKey } : prev,
+        );
       }
       if (e.key === 'Alt' || !e.altKey) {
-        setPhysicalMods((prev) => (prev.alt !== e.altKey ? { ...prev, alt: e.altKey } : prev));
+        const nextPhysicalAlt = e.key === 'Alt' ? false : e.altKey;
+        setPhysicalMods((prev) =>
+          prev.alt !== nextPhysicalAlt ? { ...prev, alt: nextPhysicalAlt } : prev,
+        );
+        // Critical Manual Mode safety: releasing Alt before finishing a wide sequence cancels it
+        if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
+          const nextEffectiveAlt = nextPhysicalAlt || touchModsRef.current.alt;
+          const reconciled = handleManualAltChange(manualPendingRef.current, nextEffectiveAlt);
+          if (!reconciled) {
+            clearManualPending();
+          }
+        }
       }
     };
 
-    const clearHeldModifiers = () => {
+    const clearOnFocusLoss = () => {
       setPhysicalMods({ shift: false, alt: false });
+      if (manualPendingRef.current) {
+        clearManualPending();
+      }
     };
 
     const onVisibilityChange = () => {
-      if (document.hidden) clearHeldModifiers();
+      if (document.hidden) clearOnFocusLoss();
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearHeldModifiers);
+    window.addEventListener('blur', clearOnFocusLoss);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearHeldModifiers);
+      window.removeEventListener('blur', clearOnFocusLoss);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [
     handleStartPlay,
+    closeModalAndResume,
+    clearManualPending,
+    openModalSafely,
+    handleManualGridKeyPress,
     executeScreenMove,
     executeViewDirection,
     executeUndo,
@@ -554,6 +859,8 @@ export default function App() {
 
       {phase === 'title' ? (
         <TitleOverlay
+          controlMode={session.controlMode}
+          onSelectControlMode={requestSwitchControlMode}
           onStartPlay={handleStartPlay}
           onStartTutorial={handleStartTutorial}
         />
@@ -561,6 +868,7 @@ export default function App() {
         <>
           <TopHud
             mode={session.mode}
+            controlMode={session.controlMode}
             moveCount={session.moveCount}
             timerStatus={session.timerStatus}
             displayElapsedMs={displayElapsedMs}
@@ -576,12 +884,13 @@ export default function App() {
               })
             }
             onOpenTutorial={handleStartTutorial}
-            onOpenHelp={() => setActiveModal('help')}
-            onOpenSettings={() => setActiveModal('settings')}
+            onOpenHelp={() => openModalSafely('help')}
+            onOpenSettings={() => openModalSafely('settings')}
           />
 
           {tutorialOpen && (
             <TutorialBanner
+              controlMode={session.controlMode}
               stepIndex={tutorialStep}
               completedStep={tutorialStepDone}
               onNext={handleTutorialNext}
@@ -591,6 +900,8 @@ export default function App() {
 
           <KeyboardGuide
             visible={session.settings.showControlGuide}
+            controlMode={session.controlMode}
+            manualPending={manualPending}
             effectiveModifiers={effectiveModifiers}
             touchModifiers={touchMods}
             activeKey={activeKey}
@@ -598,13 +909,12 @@ export default function App() {
             canUndo={session.undoStack.length > 0}
             canRedo={session.redoStack.length > 0}
             onTriggerGridKey={handleTriggerGridKeyFromUI}
+            onCancelManualPending={clearManualPending}
             onHoverMove={(move) => sceneRef.current?.setPreviewHighlight(move)}
             onToggleTouchShift={() =>
               setTouchMods((prev) => ({ ...prev, shift: !prev.shift }))
             }
-            onToggleTouchAlt={() =>
-              setTouchMods((prev) => ({ ...prev, alt: !prev.alt }))
-            }
+            onToggleTouchAlt={handleToggleTouchAlt}
             onViewTurn={executeViewDirection}
             onResetView={executeResetView}
             onScramble={requestNewScramble}
@@ -622,20 +932,42 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {activeModal === 'pause' && (
+        <PauseModal
+          controlMode={session.controlMode}
+          onResume={closeModalAndResume}
+          onNewScramble={() => {
+            setActiveModal('none');
+            requestNewScramble();
+          }}
+          onOpenHelp={() => openModalSafely('help')}
+          onOpenSettings={() => openModalSafely('settings')}
+          onReturnToTitle={() => {
+            clearManualPending();
+            setActiveModal('none');
+            setPhase('title');
+          }}
+        />
+      )}
+
       {activeModal === 'help' && (
         <HelpModal
-          onClose={() => setActiveModal('none')}
+          controlMode={session.controlMode}
+          onClose={closeModalAndResume}
           onExecuteShortcut={handleExecuteShortcutFromHelp}
+          onExecuteScreenMove={handleExecuteScreenMoveFromHelp}
         />
       )}
 
       {activeModal === 'settings' && (
         <SettingsModal
+          controlMode={session.controlMode}
           settings={session.settings}
-          personalBests={session.personalBests}
+          recordsByMode={session.recordsByMode}
+          onSelectControlMode={requestSwitchControlMode}
           onChangeSettings={handleUpdateSettings}
-          onClearRecords={handleClearRecords}
-          onClose={() => setActiveModal('none')}
+          onClearRecordsForMode={handleClearRecordsForMode}
+          onClose={closeModalAndResume}
         />
       )}
 

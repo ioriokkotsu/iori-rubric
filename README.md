@@ -1,17 +1,19 @@
 # IoriRubric
 
-IoriRubric is a lightweight, client-side 3D 3×3×3 twisty cube puzzle built around an intuitive keyboard control scheme mapped to the physical **QWE / ASD / ZXC** grid.
+IoriRubric is a lightweight, client-side 3D 3×3×3 twisty cube puzzle built around the physical **QWE / ASD / ZXC** keyboard grid, featuring two selectable control systems: **Classic Mode** (single-key + Shift/Alt modifiers) and **Manual Mode** (sequential two-key grid movements).
 
-All gameplay runs entirely in the browser with no backend, accounts, or external API calls. Settings, Practice Mode progress, and Timed Mode personal bests are saved locally via `localStorage`.
+All gameplay runs entirely in the browser with no backend, accounts, or external API calls. Control mode selection, settings, Practice Mode progress, and separate Timed Mode personal bests for Classic and Manual Mode are saved locally via `localStorage`.
 
 ---
 
 ## Features
 
 - **Authoritative 3×3×3 Cube Simulation**: Exact integer grid coordinates and exact `SO(3, Z)` integer orientation matrices for all 26 exterior cubies. Visual 3D animations never drift or corrupt puzzle state.
-- **Physical QWE / ASD / ZXC Control System**: View-relative outer layers, middle slices, front-face turns, and hold-`Alt` two-layer wide turns, plus 90° arrow-key whole-cube viewing rotations.
-- **Interactive 3×3 Visual Guide**: Live keycap grid reacting to `Shift`, `Alt`, and `Alt+Shift`, pre-turn 3D layer highlight outlines, hover previews, interactive 5-step tutorial, full keyboard reference, and pointer/touch controls.
-- **Practice & Timed Modes**: Unlimited undo/redo, move counter, scramble confirmation before discarding active progress, timer starting strictly on the first puzzle turn, assisted-solve tracking when undo/redo is used in Timed Mode, and unassisted personal bests.
+- **Dual Control Systems (Classic & Manual)**:
+  - **Classic Mode**: Single-key QWE/ASD/ZXC turns with `Shift` for vertical columns and held `Alt` for two-layer wide turns.
+  - **Manual Mode**: Treat the QWE/ASD/ZXC grid as the visible front face—select a starting key, then press a destination key sequentially to pull that row, column, or face (no `Shift` needed; hold `Alt` throughout both keys for two-layer wide turns).
+- **Interactive 3×3 Visual Guide & 3D Feedback**: Live keycap grid with selected-position highlights on both the guide and the 3D cube front face, valid destination arrows, hover layer previews, interactive 5-step tutorials for both Classic and Manual Mode, a tabbed Controls Reference, and mouse/touch buttons.
+- **Practice & Timed Modes (Separate Records)**: Either gameplay mode works with either control system. Includes unlimited undo/redo, move counter (one completed two-key sequence = 1 move), timer starting strictly on the first completed turn (never on the first Manual selection key), `Esc` cancel-before-pause safety, assisted-solve tracking, and separate unassisted personal bests for Classic Mode and Manual Mode.
 - **Lightweight Three.js Rendering**: Shared rounded cubie and beveled sticker geometries, studio lighting, software-WebGL detection, and on-demand idle rendering suitable for integrated-graphics laptops.
 
 ---
@@ -52,7 +54,7 @@ npm run preview
 
 ---
 
-## Approved Keyboard Controls
+## Classic Mode Controls
 
 All layer moves are relative to the **currently visible front face**.
 
@@ -60,25 +62,18 @@ All layer moves are relative to the **currently visible front face**.
 
 | Shortcut | Action |
 | --- | --- |
-| `Q` | Upper row right |
-| `E` | Upper row left |
-| `A` | Middle row right |
-| `D` | Middle row left |
-| `Z` | Bottom row right |
-| `C` | Bottom row left |
+| `Q` / `E` | Upper row right / left |
+| `A` / `D` | Middle row right / left |
+| `Z` / `C` | Bottom row right / left |
 
 ### Vertical Columns
 
 | Shortcut | Action |
 | --- | --- |
-| `W` | Middle column down |
-| `X` | Middle column up |
-| `Shift + Q` | Left column down |
-| `Shift + Z` | Left column up |
-| `Shift + W` | Middle column down |
-| `Shift + X` | Middle column up |
-| `Shift + E` | Right column down |
-| `Shift + C` | Right column up |
+| `W` / `X` | Middle column down / up |
+| `Shift + Q` / `Shift + Z` | Left column down / up |
+| `Shift + W` / `Shift + X` | Middle column down / up |
+| `Shift + E` / `Shift + C` | Right column down / up |
 
 ### Front Face
 
@@ -91,30 +86,62 @@ All layer moves are relative to the **currently visible front face**.
 
 | Shortcut | Action |
 | --- | --- |
-| `Alt + Q` | Top two rows right |
-| `Alt + E` | Top two rows left |
-| `Alt + Z` | Bottom two rows right |
-| `Alt + C` | Bottom two rows left |
+| `Alt + Q` / `Alt + E` | Top two rows right / left |
+| `Alt + Z` / `Alt + C` | Bottom two rows right / left |
 | `Alt + S` | Front two depth layers clockwise |
-| `Alt + Shift + Q` | Left and middle columns down |
-| `Alt + Shift + Z` | Left and middle columns up |
-| `Alt + Shift + E` | Right and middle columns down |
-| `Alt + Shift + C` | Right and middle columns up |
+| `Alt + Shift + Q` / `Alt + Shift + Z` | Left and middle columns down / up |
+| `Alt + Shift + E` / `Alt + Shift + C` | Right and middle columns down / up |
 | `Alt + Shift + S` | Front two depth layers anticlockwise |
 
-> Unassigned combinations (`Shift + A/D`, `Alt + A/D/W/X`, `Alt + Shift + A/D/W/X`) intentionally do nothing. On Windows, if the OS or browser intercepts `Alt` (menu focus) or `Alt+Shift` (input language switching), use the equivalent on-screen `Alt` / `Shift` buttons in the interactive guide or direct `Run` buttons in the Keyboard Reference panel.
+---
 
-### Whole-Cube View & Utility
+## Manual Mode Controls (Two-Key Sequential)
+
+Press the **first key** to select a starting position on the visible front face, then press the **second key** sequentially to execute one legal turn toward that position. No `Shift` is required.
+
+### Single-Layer Sequences
+
+| Sequence | Action |
+| --- | --- |
+| `Q → E` / `E → Q` | Top row right / left |
+| `A → D` / `D → A` | Middle row right / left |
+| `Z → C` / `C → Z` | Bottom row right / left |
+| `Q → Z` / `Z → Q` | Left column down / up |
+| `W → X` / `X → W` | Middle column down / up |
+| `E → C` / `C → E` | Right column down / up |
+| `S → E` / `S → Q` | Front face clockwise / anticlockwise |
+
+### Two-Layer Wide Sequences (Hold `Alt` Throughout Both Keys)
+
+| Sequence | Action |
+| --- | --- |
+| `Alt + Q → E` / `Alt + E → Q` | Top two rows right / left |
+| `Alt + Z → C` / `Alt + C → Z` | Bottom two rows right / left |
+| `Alt + Q → Z` / `Alt + Z → Q` | Left and middle columns down / up |
+| `Alt + E → C` / `Alt + C → E` | Right and middle columns down / up |
+| `Alt + S → E` / `Alt + S → Q` | Front two depth layers clockwise / anticlockwise |
+
+### Manual Mode Input Safety
+
+- Unspecified combinations do nothing; invalid or repeated second keys cancel the pending selection without altering cube state, move count, or timer.
+- Releasing `Alt` before completing a wide sequence cancels it cleanly rather than silently running a single-layer turn.
+- OS key repeats are ignored; two separate physical key presses are required.
+- `Esc` cancels any pending selection first before opening the pause menu.
+- Pending selection automatically clears on mode change, view rotation, focus/visibility loss, modal open, undo, redo, reset, or scramble.
+
+> **Windows `Alt` / `Alt+Shift` Note**: On Windows, the browser or OS may intercept `Alt` (menu focus) or `Alt+Shift` (input language switching). IoriRubric preserves the exact approved shortcuts and provides equivalent on-screen `Alt` / `Shift` buttons in the interactive guide and direct `Run` buttons in the Controls Reference modal.
+
+---
+
+## Shared View & Utility Controls
 
 | Shortcut | Action |
 | --- | --- |
-| `Left Arrow` | Rotate whole cube view left 90° |
-| `Right Arrow` | Rotate whole cube view right 90° |
-| `Up Arrow` | Rotate whole cube view upward 90° |
-| `Down Arrow` | Rotate whole cube view downward 90° |
-| `Ctrl + Z` | Undo move |
-| `Ctrl + Y` | Redo move |
-| `Space` | New scramble (prompts if a solve is in progress) |
+| `Left / Right Arrow` | Rotate whole cube view left / right 90° (view only) |
+| `Up / Down Arrow` | Rotate whole cube view up / down 90° (view only) |
+| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo move |
+| `Space` | New scramble (confirms before discarding active progress) |
+| `Esc` | Cancel pending Manual selection, close dialog, or pause |
 
 ---
 
@@ -122,16 +149,18 @@ All layer moves are relative to the **currently visible front face**.
 
 ```text
 src/
-  engine/          # Pure TypeScript cube math, state, controls, session & audio (zero React/Three.js)
-    math.ts        # Exact integer vectors & SO(3, Z) rotation matrices
-    cube.ts        # 3x3x3 cube state, legal turns, scrambles, solved & integrity checks
-    controls.ts    # Approved QWE/ASD/ZXC mappings & view-relative move projection
-    gameSession.ts # Practice/Timed modes, timer, undo/redo, PBs & localStorage persistence
-    audio.ts       # Optional procedural Web Audio effects (muted by default)
-    cube.test.ts   # Automated cube invariant tests
-    controls.test.ts # Automated shortcut, 24-orientation, session & persistence tests
+  engine/             # Pure TypeScript cube math, controls, session & audio (zero React/Three.js)
+    math.ts           # Exact integer vectors & SO(3, Z) rotation matrices
+    cube.ts           # 3x3x3 cube state, legal turns, scrambles, solved & integrity checks
+    controls.ts       # Classic QWE/ASD/ZXC mappings, shared key decoder & view-relative projection
+    manualControls.ts # Manual Mode two-key state machine, Alt-release safety & guide descriptors
+    gameSession.ts    # Practice/Timed modes, timer pause/resume, undo/redo, separate PBs & V1->V2 storage
+    audio.ts          # Optional procedural Web Audio effects (muted by default)
+    cube.test.ts      # Automated cube invariant tests
+    controls.test.ts  # Automated Classic shortcut, 24-orientation, session & persistence tests
+    manualControls.test.ts # Exhaustive Manual sequence, safety, timer & V1 migration tests
   renderer/
-    CubeScene.ts   # Lightweight Three.js 3D cube renderer, highlight outlines & animation queue
-  components/      # Modular React HUD, interactive 3x3 guide, tutorial & modal components
-  App.tsx          # Game shell, keyboard listeners & WebGL mount lifecycle
+    CubeScene.ts      # Lightweight Three.js 3D cube renderer, highlight outlines & animation queue
+  components/         # Modular React HUD, interactive 3x3 guide, tutorials, pause & settings modals
+  App.tsx             # Game shell, dual-mode keyboard listeners & WebGL mount lifecycle
 ```

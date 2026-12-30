@@ -306,6 +306,17 @@ export interface KeyboardEventLike {
 }
 
 /**
+ * Extracts a physical QWE / ASD / ZXC GridKey from a keyboard event, preferring
+ * event.code so Alt/Shift keyboard layout transformations never break detection.
+ */
+export function extractGridKey(event: Pick<KeyboardEventLike, 'code' | 'key'>): GridKey | null {
+  if (event.code && event.code in CODE_TO_GRID_KEY) {
+    return CODE_TO_GRID_KEY[event.code];
+  }
+  return CHAR_TO_GRID_KEY[event.key.toLowerCase()] ?? null;
+}
+
+/**
  * Resolves a DOM keyboard event (or test mock) to an approved IoriRubric action.
  * Never hijacks unrelated Ctrl/Cmd browser shortcuts.
  */
@@ -346,13 +357,7 @@ export function resolveKeyboardEvent(event: KeyboardEventLike): KeyboardAction |
   }
 
   // Grid key moves: prefer physical key code (handles Alt/Shift layout quirks reliably)
-  let gridKey: GridKey | undefined;
-  if (event.code && event.code in CODE_TO_GRID_KEY) {
-    gridKey = CODE_TO_GRID_KEY[event.code];
-  } else {
-    gridKey = CHAR_TO_GRID_KEY[event.key.toLowerCase()];
-  }
-
+  const gridKey = extractGridKey(event);
   if (!gridKey) return null;
 
   const move = resolveGridKeyMove(gridKey, {
