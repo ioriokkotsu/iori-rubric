@@ -116,12 +116,21 @@ const MANUAL_SECTIONS: Array<{ title: string; rows: ManualShortcutRow[] }> = [
   {
     title: 'View, Safety & Utility',
     rows: [
-      { keys: 'Esc', action: 'Cancel pending selection first, or open pause menu' },
+      { keys: 'Esc', action: 'Cancel active drag or pending selection first, or open pause menu' },
       { keys: 'Arrow Keys', action: 'Rotate whole cube view 90° (clears pending selection)' },
       { keys: 'Ctrl + Z / Ctrl + Y', action: 'Undo / Redo move' },
       { keys: 'Space', action: 'Start new scramble' },
     ],
   },
+];
+
+const MOUSE_ROWS: Array<{ keys: string; action: string }> = [
+  { keys: 'Left-Drag Sticker', action: 'Turn that row or column 90° (front, top, or side faces)' },
+  { keys: 'Right-Drag Face', action: 'Rotate visible face CW / CCW around its center' },
+  { keys: 'Alt + Left-Drag', action: 'Wide two-layer outer turn (middle layer ignored)' },
+  { keys: 'Alt + Right-Drag', action: 'Rotate visible face + adjacent inner layer' },
+  { keys: 'Shift + Left-Drag', action: 'Rotate whole-cube view smoothly & snap to 90°' },
+  { keys: 'Esc / Release Mod', action: 'Safely cancel an incomplete drag without turning' },
 ];
 
 export const HelpModal: React.FC<HelpModalProps> = ({
@@ -297,6 +306,31 @@ export const HelpModal: React.FC<HelpModalProps> = ({
             ))}
           </div>
         )}
+
+        {/* Direct 3D Mouse Controls (available in both Classic & Manual modes) */}
+        <div
+          className="mt-5 pt-4 border-t border-white/8"
+          data-testid="help-mouse-section"
+        >
+          <h3 className="text-xs font-semibold text-[#cfd7e6] mb-2.5">
+            Direct 3D Mouse Controls (Available in Classic &amp; Manual Mode)
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+            {MOUSE_ROWS.map((row) => (
+              <div
+                key={row.keys}
+                className="flex items-center gap-2 py-1.5 border-b border-white/6 last:border-b-0"
+              >
+                <kbd className="font-mono text-[11px] font-medium text-[#eef2f9] bg-[#1e2433] border border-white/10 rounded px-1.5 py-0.5 whitespace-nowrap shrink-0">
+                  {row.keys}
+                </kbd>
+                <span className="text-xs text-[#a5b0c6] leading-snug">
+                  {row.action}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
 
         {/* Explicit Windows Alt / Alt+Shift Compatibility Note */}
         <div className="mt-5 rounded-xl bg-[#1b1c22] border border-[#f59e0b]/25 p-3.5 flex items-start gap-3">

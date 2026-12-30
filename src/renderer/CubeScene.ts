@@ -11,7 +11,14 @@ import {
   getAxisIndex,
 } from '../engine/cube';
 import { ScreenMove } from '../engine/controls';
-import { IntMat3, IntVec3 } from '../engine/math';
+import {
+  CubeSurfaceHit,
+  FaceTangentProjection,
+  Vec2,
+  getFaceTangentAxes,
+  hitPointToScreenCoord,
+} from '../engine/mouseControls';
+import { Axis, IntCoord, IntMat3, IntVec3 } from '../engine/math';
 
 const CUBIE_STEP = 1.0;
 const CUBIE_SIZE = 0.935;
@@ -20,13 +27,21 @@ const STICKER_SIZE = 0.77;
 const STICKER_RADIUS = 0.11;
 const STICKER_DEPTH = 0.022;
 const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.002;
+const HIT_BOX_HALF = 1.52;
 const MAX_VISUAL_QUEUE = 8;
 
-// Module-scope reusable scratch objects (zero GC inside animation frames)
+// Module-scope reusable scratch objects (zero GC inside animation frames or pointermove)
 const _mat4 = new THREE.Matrix4();
 const _quatA = new THREE.Quaternion();
 const _quatB = new THREE.Quaternion();
 const _axisVec = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _ndc = new THREE.Vector2();
+const _projA = new THREE.Vector3();
+const _projB = new THREE.Vector3();
+const _dragQuat = new THREE.Quaternion();
+const _baseQuat = new THREE.Quaternion();
+const _zAxis = new THREE.Vector3(0, 0, 1);
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -148,6 +163,12 @@ export class CubeScene {
   private readonly selectionRoot: THREE.Group;
   private readonly selectionLineMat: THREE.LineBasicMaterial;
   private readonly selectionFaceMat: THREE.MeshBasicMaterial;
+
+  // Lightweight proxy box & reusable sticker hover highlight for native mouse raycasting
+  private readonly hitBoxMesh: THREE.Mesh;
+  private readonly hoverRoot: THREE.Group;
+  private lastHoverKey: string | null = null;
+  private isShiftViewPreviewing = false;
 
   // Shared disposable resources
   private readonly disposables: Array<{ dispose: () => void }> = [];
@@ -375,6 +396,51 @@ export class CubeScene {
       selFrontPlateGeo,
       hBarGeo,
       vBarGeo,
+    );
+
+    // Lightweight invisible axis-aligned proxy box for fast raycasting on all 6 visible faces
+    const hitBoxGeo = new THREE.BoxGeometry(HIT_BOX_HALF * 2, HIT_BOX_HALF * 2, HIT_BOX_HALF * 2);
+    const hitBoxMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    });
+    this.hitBoxMesh = new THREE.Mesh(hitBoxGeo, hitBoxMat);
+    this.scene.add(this.hitBoxMesh);
+
+    // Reusable subtle mouse-hover sticker highlight (oriented dynamically to the hovered face normal)
+    this.hoverRoot = new THREE.Group();
+    this.hoverRoot.visible = false;
+    const hoverPlateGeo = new THREE.PlaneGeometry(0.84, 0.84);
+    const hoverPlateMat = new THREE.MeshBasicMaterial({
+      color: '#e2ecff',
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const hoverRingSourceGeo = new THREE.PlaneGeometry(0.88, 0.88);
+    const hoverRingGeo = new THREE.EdgesGeometry(hoverRingSourceGeo);
+    hoverRingSourceGeo.dispose();
+    const hoverRingMat = new THREE.LineBasicMaterial({
+      color: '#cbdcf8',
+      transparent: true,
+      opacity: 0.72,
+    });
+    const hoverPlate = new THREE.Mesh(hoverPlateGeo, hoverPlateMat);
+    const hoverRing = new THREE.LineSegments(hoverRingGeo, hoverRingMat);
+    hoverRing.position.z = 0.004;
+    this.hoverRoot.add(hoverPlate, hoverRing);
+    this.scene.add(this.hoverRoot);
+
+    this.disposables.push(
+      hitBoxGeo,
+      hitBoxMat,
+      hoverPlateGeo,
+      hoverPlateMat,
+      hoverRingGeo,
+      hoverRingMat,
     );
 
     this.buildCubies(initialCube);
@@ -654,6 +720,132 @@ export class CubeScene {
     this.selectionRoot.visible = true;
     this.renderDirty = true;
     this.requestSingleRender();
+  }
+
+  public getCanvasElement(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public raycastCubeSurface(clientX: number, clientY: number): CubeSurfaceHit | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    _ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+
+    _raycaster.setFromCamera(_ndc, this.camera);
+    const hits = _raycaster.intersectObject(this.hitBoxMesh, false);
+    const hit = hits[0];
+    if (!hit || !hit.face) return null;
+
+    const n = hit.face.normal;
+    const faceNormal: IntVec3 = [
+      (Math.abs(n.x) > 0.5 ? (n.x > 0 ? 1 : -1) : 0) as IntCoord,
+      (Math.abs(n.y) > 0.5 ? (n.y > 0 ? 1 : -1) : 0) as IntCoord,
+      (Math.abs(n.z) > 0.5 ? (n.z > 0 ? 1 : -1) : 0) as IntCoord,
+    ];
+    const pt = hit.point;
+    const screenCoord = hitPointToScreenCoord([pt.x, pt.y, pt.z], faceNormal, HIT_BOX_HALF);
+
+    return {
+      faceNormal,
+      screenCoord,
+      hitPoint: [pt.x, pt.y, pt.z],
+    };
+  }
+
+  private projectWorldPointToClient(x: number, y: number, z: number): Vec2 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _projA.set(x, y, z).project(this.camera);
+    return {
+      x: rect.left + (_projA.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-_projA.y * 0.5 + 0.5) * rect.height,
+    };
+  }
+
+  public projectFaceTangents(hit: CubeSurfaceHit): FaceTangentProjection {
+    const { uAxis3D, vAxis3D } = getFaceTangentAxes(hit.faceNormal);
+    const [px, py, pz] = hit.hitPoint;
+    const p0 = this.projectWorldPointToClient(px, py, pz);
+    const pu = this.projectWorldPointToClient(px + uAxis3D[0] * 0.6, py + uAxis3D[1] * 0.6, pz + uAxis3D[2] * 0.6);
+    const pv = this.projectWorldPointToClient(px + vAxis3D[0] * 0.6, py + vAxis3D[1] * 0.6, pz + vAxis3D[2] * 0.6);
+    return {
+      uAxis3D,
+      vAxis3D,
+      uScreen2D: { x: pu.x - p0.x, y: pu.y - p0.y },
+      vScreen2D: { x: pv.x - p0.x, y: pv.y - p0.y },
+    };
+  }
+
+  public projectFaceCenter2D(faceNormal: IntVec3): Vec2 {
+    return this.projectWorldPointToClient(
+      faceNormal[0] * HIT_BOX_HALF,
+      faceNormal[1] * HIT_BOX_HALF,
+      faceNormal[2] * HIT_BOX_HALF,
+    );
+  }
+
+  public setHoverStickerHighlight(hit: CubeSurfaceHit | null): void {
+    if (!hit) {
+      if (this.hoverRoot.visible) {
+        this.hoverRoot.visible = false;
+        this.lastHoverKey = null;
+        this.renderDirty = true;
+        this.requestSingleRender();
+      }
+      return;
+    }
+
+    const key = `${hit.faceNormal.join(',')}|${hit.screenCoord.join(',')}`;
+    if (this.lastHoverKey === key && this.hoverRoot.visible) {
+      return;
+    }
+    this.lastHoverKey = key;
+
+    const [nx, ny, nz] = hit.faceNormal;
+    const [cx, cy, cz] = hit.screenCoord;
+    const surfaceOffset = CUBIE_SIZE / 2 + STICKER_DEPTH + 0.02;
+
+    this.hoverRoot.position.set(
+      cx * CUBIE_STEP + nx * surfaceOffset,
+      cy * CUBIE_STEP + ny * surfaceOffset,
+      cz * CUBIE_STEP + nz * surfaceOffset,
+    );
+    _projB.set(nx, ny, nz);
+    this.hoverRoot.quaternion.setFromUnitVectors(_zAxis, _projB);
+    this.hoverRoot.visible = true;
+    this.renderDirty = true;
+    this.requestSingleRender();
+  }
+
+  /**
+   * Applies a live whole-cube visual rotation offset during Shift + left-drag without
+   * mutating authoritative puzzle state or viewRot. Pass axis = null to snap back cleanly.
+   */
+  public setShiftViewDragPreview(axis: Axis | null, angleRad: number): void {
+    if (!axis) {
+      if (this.isShiftViewPreviewing) {
+        this.isShiftViewPreviewing = false;
+        this.enqueueViewTurn(this.currentViewRot);
+      }
+      return;
+    }
+
+    if (this.activeTask || this.queue.length > 0) return;
+
+    this.isShiftViewPreviewing = true;
+    intMat3ToQuaternion(this.currentViewRot, _baseQuat);
+    _axisVec.set(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+    _dragQuat.setFromAxisAngle(_axisVec, angleRad);
+    this.cubeRootGroup.quaternion.multiplyQuaternions(_dragQuat, _baseQuat);
+    this.renderDirty = true;
+    this.requestSingleRender();
+  }
+
+  public clearShiftViewDragFlag(): void {
+    this.isShiftViewPreviewing = false;
   }
 
   public triggerSolvedPulse(): void {

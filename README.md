@@ -133,6 +133,25 @@ Press the **first key** to select a starting position on the visible front face,
 
 ---
 
+## Native Mouse Controls (Both Classic & Manual Modes)
+
+Direct 3D mouse manipulation works seamlessly alongside the keyboard in both Classic Mode and Manual Mode without requiring a separate mode:
+
+| Gesture | Action |
+| --- | --- |
+| `Left-Drag Sticker` | Turn that sticker's row or column 90° (works on front, top, and side faces) |
+| `Right-Drag Face` | Rotate a visible face clockwise or anticlockwise around its projected center |
+| `Alt + Left-Drag` | Wide two-layer turn on outer rows or columns (ambiguous middle layers do nothing) |
+| `Alt + Right-Drag` | Rotate a visible face and its adjacent inner layer together |
+| `Shift + Left-Drag` | Smoothly rotate the whole cube view and snap to 90° on release (view only; never alters moves or timer) |
+| `Esc` / focus loss / modifier release | Safely cancel an incomplete drag without altering the cube |
+
+- The browser context menu is suppressed only inside the 3D cube interaction area.
+- Starting a mouse gesture in Manual Mode automatically cancels any pending two-key sequence so keyboard and mouse inputs never conflict.
+- Each completed mouse turn (including wide turns) counts as **1 move**, starts the Timed Mode timer only on completion, and supports undo, redo, solved detection, and personal-best tracking for whichever control mode is active.
+
+---
+
 ## Shared View & Utility Controls
 
 | Shortcut | Action |
@@ -141,7 +160,7 @@ Press the **first key** to select a starting position on the visible front face,
 | `Up / Down Arrow` | Rotate whole cube view up / down 90° (view only) |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo move |
 | `Space` | New scramble (confirms before discarding active progress) |
-| `Esc` | Cancel pending Manual selection, close dialog, or pause |
+| `Esc` | Cancel active mouse drag, pending Manual selection, close dialog, or pause |
 
 ---
 
@@ -154,13 +173,15 @@ src/
     cube.ts           # 3x3x3 cube state, legal turns, scrambles, solved & integrity checks
     controls.ts       # Classic QWE/ASD/ZXC mappings, shared key decoder & view-relative projection
     manualControls.ts # Manual Mode two-key state machine, Alt-release safety & guide descriptors
+    mouseControls.ts  # Pure raycast layer drag, angular face rotation, Alt wide & Shift view snap math
     gameSession.ts    # Practice/Timed modes, timer pause/resume, undo/redo, separate PBs & V1->V2 storage
     audio.ts          # Optional procedural Web Audio effects (muted by default)
     cube.test.ts      # Automated cube invariant tests
     controls.test.ts  # Automated Classic shortcut, 24-orientation, session & persistence tests
     manualControls.test.ts # Exhaustive Manual sequence, safety, timer & V1 migration tests
+    mouseControls.test.ts  # Automated mouse layer, face, wide, Shift-view & 24-orientation tests
   renderer/
-    CubeScene.ts      # Lightweight Three.js 3D cube renderer, highlight outlines & animation queue
-  components/         # Modular React HUD, interactive 3x3 guide, tutorials, pause & settings modals
-  App.tsx             # Game shell, dual-mode keyboard listeners & WebGL mount lifecycle
+    CubeScene.ts      # Lightweight Three.js 3D cube renderer, proxy raycasting, highlights & animation queue
+  components/         # Modular React HUD, interactive 3x3 guide, drag indicator, tutorials & modals
+  App.tsx             # Game shell, keyboard/mouse listeners & WebGL mount lifecycle
 ```

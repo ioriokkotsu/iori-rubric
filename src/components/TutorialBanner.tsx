@@ -7,6 +7,7 @@ export interface TutorialStepDef {
   readonly title: string;
   readonly prompt: string;
   readonly keysHint: string;
+  readonly mouseHint: string;
 }
 
 export const CLASSIC_TUTORIAL_STEPS: readonly TutorialStepDef[] = [
@@ -14,31 +15,36 @@ export const CLASSIC_TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     id: 'horizontal',
     title: 'Horizontal Rows',
     prompt: 'Slide the upper, middle, or bottom row left and right.',
-    keysHint: 'Try Q / E (top), A / D (middle), or Z / C (bottom)',
+    keysHint: 'Keys: Q / E (top), A / D (middle), or Z / C (bottom)',
+    mouseHint: 'Mouse: Left-drag any sticker horizontally across the cube',
   },
   {
     id: 'vertical',
     title: 'Vertical Columns',
     prompt: 'Move columns up or down. Hold Shift for left and right columns.',
-    keysHint: 'Try W / X (middle) or Shift + Q / Z / E / C',
+    keysHint: 'Keys: W / X (middle) or Shift + Q / Z / E / C',
+    mouseHint: 'Mouse: Left-drag any sticker vertically along a column',
   },
   {
     id: 'front',
     title: 'Front Face',
     prompt: 'Spin the visible front face clockwise or anticlockwise.',
-    keysHint: 'Try S (clockwise) or Shift + S (anticlockwise)',
+    keysHint: 'Keys: S (clockwise) or Shift + S (anticlockwise)',
+    mouseHint: 'Mouse: Right-drag around any visible face center',
   },
   {
     id: 'wide',
     title: 'Wide Two-Layer Turns',
     prompt: 'Hold Alt (or tap the Alt button below) to move two adjacent layers at once.',
-    keysHint: 'Try Alt + Q / E / Z / C / S or Alt + Shift + Q / Z / E / C / S',
+    keysHint: 'Keys: Alt + Q / E / Z / C / S or Alt + Shift + Q / Z / E / C / S',
+    mouseHint: 'Mouse: Hold Alt + Left-drag outer layers or Alt + Right-drag a face',
   },
   {
     id: 'view',
     title: 'Whole-Cube View',
     prompt: 'Rotate the whole cube 90° without altering puzzle state or moves.',
-    keysHint: 'Press any Arrow Key (or use the View compass)',
+    keysHint: 'Keys: Arrow Keys (or use the View compass)',
+    mouseHint: 'Mouse: Hold Shift + Left-drag to rotate & snap to 90°',
   },
 ];
 
@@ -47,31 +53,36 @@ export const MANUAL_TUTORIAL_STEPS: readonly TutorialStepDef[] = [
     id: 'horizontal',
     title: 'Horizontal Rows (Two Keys)',
     prompt: 'Press a starting edge key, then the opposite edge key to pull that row across.',
-    keysHint: 'Try Q → E (top right), A → D (mid right), or Z → C (bot right)',
+    keysHint: 'Keys: Q → E (top right), A → D (mid right), or Z → C (bot right)',
+    mouseHint: 'Mouse: Left-drag any sticker horizontally across the cube',
   },
   {
     id: 'vertical',
     title: 'Vertical Columns (No Shift)',
     prompt: 'Select a top or bottom key and move vertically toward its opposite key.',
-    keysHint: 'Try Q → Z (left down), W → X (mid down), or E → C (right down)',
+    keysHint: 'Keys: Q → Z (left down), W → X (mid down), or E → C (right down)',
+    mouseHint: 'Mouse: Left-drag any sticker vertically along a column',
   },
   {
     id: 'front',
     title: 'Front Face Rotation',
     prompt: 'Start from center S, then tap E for clockwise or Q for anticlockwise.',
-    keysHint: 'Try S → E (clockwise) or S → Q (anticlockwise)',
+    keysHint: 'Keys: S → E (clockwise) or S → Q (anticlockwise)',
+    mouseHint: 'Mouse: Right-drag around any visible face center',
   },
   {
     id: 'wide',
     title: 'Wide Two-Layer Turns',
     prompt: 'Hold Alt throughout both keys (or toggle the on-screen Alt button) for two layers.',
-    keysHint: 'Try Alt + Q → E, Alt + Q → Z, or Alt + S → E (Esc cancels)',
+    keysHint: 'Keys: Alt + Q → E, Alt + Q → Z, or Alt + S → E (Esc cancels)',
+    mouseHint: 'Mouse: Hold Alt + Left-drag outer layers or Alt + Right-drag a face',
   },
   {
     id: 'view',
     title: 'Whole-Cube View',
     prompt: 'Rotate the whole cube 90° without altering puzzle state or starting the timer.',
-    keysHint: 'Press any Arrow Key (or use the View compass)',
+    keysHint: 'Keys: Arrow Keys (or use the View compass)',
+    mouseHint: 'Mouse: Hold Shift + Left-drag to rotate & snap to 90°',
   },
 ];
 
@@ -136,6 +147,13 @@ export const TutorialBanner: React.FC<TutorialBannerProps> = ({
 
       <p className="text-[11px] font-mono text-[#dde4f0] bg-[#1c2231] border border-white/8 rounded-lg px-2.5 py-1.5 mt-2.5">
         {step.keysHint}
+      </p>
+
+      <p
+        className="text-[11px] text-[#a5b4cc] bg-[#18202f] border border-white/6 rounded-lg px-2.5 py-1.5 mt-1.5"
+        data-testid="tutorial-mouse-hint"
+      >
+        {step.mouseHint}
       </p>
 
       <div className="flex items-center justify-between mt-3">
