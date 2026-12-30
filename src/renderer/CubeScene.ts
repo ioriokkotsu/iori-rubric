@@ -1,0 +1,906 @@
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  CubeMove,
+  CubeState,
+  FACE_KEYS,
+  FACE_NORMALS,
+  STICKER_HEX,
+  StickerColor,
+  getAxisIndex,
+} from '../engine/cube';
+import { ScreenMove } from '../engine/controls';
+import { IntMat3 } from '../engine/math';
+
+const CUBIE_STEP = 1.0;
+const CUBIE_SIZE = 0.935;
+const CUBIE_RADIUS = 0.095;
+const STICKER_SIZE = 0.77;
+const STICKER_RADIUS = 0.11;
+const STICKER_DEPTH = 0.022;
+const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.002;
+const MAX_VISUAL_QUEUE = 8;
+
+// Module-scope reusable scratch objects (zero GC inside animation frames)
+const _mat4 = new THREE.Matrix4();
+const _quatA = new THREE.Quaternion();
+const _quatB = new THREE.Quaternion();
+const _axisVec = new THREE.Vector3();
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function intMat3ToQuaternion(m: IntMat3, target: THREE.Quaternion): THREE.Quaternion {
+  _mat4.set(
+    m[0], m[1], m[2], 0,
+    m[3], m[4], m[5], 0,
+    m[6], m[7], m[8], 0,
+    0,    0,    0,    1,
+  );
+  return target.setFromRotationMatrix(_mat4);
+}
+
+function createRoundedStickerGeometry(): THREE.ExtrudeGeometry {
+  const half = STICKER_SIZE / 2;
+  const r = STICKER_RADIUS;
+  const shape = new THREE.Shape();
+
+  shape.moveTo(-half + r, -half);
+  shape.lineTo(half - r, -half);
+  shape.quadraticCurveTo(half, -half, half, -half + r);
+  shape.lineTo(half, half - r);
+  shape.quadraticCurveTo(half, half, half - r, half);
+  shape.lineTo(-half + r, half);
+  shape.quadraticCurveTo(-half, half, -half, half - r);
+  shape.lineTo(-half, -half + r);
+  shape.quadraticCurveTo(-half, -half, -half + r, -half);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: STICKER_DEPTH,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+    curveSegments: 6,
+  });
+  geo.center();
+  return geo;
+}
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(
+      size / 2,
+      size / 2,
+      size * 0.06,
+      size / 2,
+      size / 2,
+      size * 0.48,
+    );
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+    grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.25)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+type VisualTask =
+  | {
+      kind: 'move';
+      move: CubeMove;
+      stateBefore: CubeState;
+      stateAfter: CubeState;
+      highlightScreenMove?: ScreenMove;
+    }
+  | {
+      kind: 'view';
+      targetViewRot: IntMat3;
+    };
+
+export interface CubeSceneOptions {
+  speedMs: number;
+  reducedMotion: boolean;
+}
+
+export class CubeScene {
+  private readonly container: HTMLElement;
+  private readonly isSoftwareGl: boolean;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly resizeObserver: ResizeObserver;
+
+  private readonly cubeRootGroup: THREE.Group;
+  private readonly pivotGroup: THREE.Group;
+  private readonly cubieGroups = new Map<string, THREE.Group>();
+
+  // Highlight frame for pre-turn / hover layer preview (in screen space)
+  private readonly highlightRoot: THREE.Group;
+  private highlightLines: THREE.LineSegments | null = null;
+  private highlightFill: THREE.Mesh | null = null;
+  private readonly highlightLineMat: THREE.LineBasicMaterial;
+  private readonly highlightFillMat: THREE.MeshBasicMaterial;
+  private previewMove: ScreenMove | null = null;
+
+  // Shared disposable resources
+  private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly envTexture: THREE.Texture | null = null;
+
+  // Animation & rendering loop state
+  private options: CubeSceneOptions;
+  private queue: VisualTask[] = [];
+  private activeTask:
+    | {
+        kind: 'move';
+        move: CubeMove;
+        stateAfter: CubeState;
+        elapsedMs: number;
+        leadInMs: number;
+        turnMs: number;
+        cubieIds: string[];
+        attached: boolean;
+      }
+    | {
+        kind: 'view';
+        startQuat: THREE.Quaternion;
+        targetQuat: THREE.Quaternion;
+        elapsedMs: number;
+        durationMs: number;
+      }
+    | null = null;
+
+  private solvedPulseMs = -1;
+  private lastCubeState: CubeState;
+  private currentViewRot: IntMat3;
+
+  private frameId = 0;
+  private lastFrameTime = 0;
+  private isLoopRunning = false;
+  private renderBusy = false;
+  private renderDirty = false;
+  private disposed = false;
+
+  private readonly onContextLost: (e: Event) => void;
+  private readonly onContextRestored: () => void;
+
+  constructor(
+    container: HTMLElement,
+    initialCube: CubeState,
+    initialViewRot: IntMat3,
+    options: CubeSceneOptions,
+  ) {
+    this.container = container;
+    this.lastCubeState = initialCube;
+    this.currentViewRot = initialViewRot;
+    this.options = { ...options };
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#0d0f14');
+
+    const width = Math.max(container.clientWidth, 1);
+    const height = Math.max(container.clientHeight, 1);
+
+    this.camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 60);
+    this.updateCameraFraming(width, height);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.98;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    );
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const canvas = this.renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.setAttribute('data-testid', 'cube-canvas');
+    container.appendChild(canvas);
+
+    // Studio Environment Reflection (RoomEnvironment on all devices for identical look)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.envTexture = envRT.texture;
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = 0.55;
+    roomEnv.dispose();
+    pmrem.dispose();
+    this.disposables.push(envRT);
+
+    // 3-Point Warm/Cool Studio Lighting Rig
+    const hemiLight = new THREE.HemisphereLight('#c4d8f8', '#171a24', 0.95);
+    this.scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight('#fff5e6', 2.05);
+    keyLight.position.set(5.2, 8.0, 6.8);
+    if (!this.isSoftwareGl) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 22;
+      const d = 3.6;
+      keyLight.shadow.camera.left = -d;
+      keyLight.shadow.camera.right = d;
+      keyLight.shadow.camera.top = d;
+      keyLight.shadow.camera.bottom = -d;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+    }
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight('#93b8ff', 0.85);
+    rimLight.position.set(-5.8, 3.8, -5.5);
+    this.scene.add(rimLight);
+
+    const underFill = new THREE.DirectionalLight('#475569', 0.35);
+    underFill.position.set(0, -6, 3);
+    this.scene.add(underFill);
+
+    // Soft radial contact shadow plane below the cube
+    const shadowTex = createContactShadowTexture();
+    const shadowGeo = new THREE.CircleGeometry(2.35, 40);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.55,
+    });
+    const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowDisc.rotation.x = -Math.PI / 2;
+    shadowDisc.position.y = -2.25;
+    this.scene.add(shadowDisc);
+    this.disposables.push(shadowTex, shadowGeo, shadowMat);
+
+    // Cube hierarchy
+    this.cubeRootGroup = new THREE.Group();
+    this.pivotGroup = new THREE.Group();
+    this.cubeRootGroup.add(this.pivotGroup);
+    this.scene.add(this.cubeRootGroup);
+
+    // Interior core so mid-turn gaps look solid dark mechanical plastic
+    const coreGeo = new THREE.BoxGeometry(2.35, 2.35, 2.35);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: '#0b0d12',
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    this.cubeRootGroup.add(coreMesh);
+    this.disposables.push(coreGeo, coreMat);
+
+    // Highlight slab frame (sits in screen space around cube)
+    this.highlightRoot = new THREE.Group();
+    this.highlightLineMat = new THREE.LineBasicMaterial({
+      color: '#60a5fa',
+      transparent: true,
+      opacity: 0.92,
+      depthTest: true,
+    });
+    this.highlightFillMat = new THREE.MeshBasicMaterial({
+      color: '#60a5fa',
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.disposables.push(this.highlightLineMat, this.highlightFillMat);
+    this.scene.add(this.highlightRoot);
+
+    this.buildCubies(initialCube);
+    this.applyImmediateState(initialCube, initialViewRot);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Handle WebGL context loss gracefully
+    this.onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.stopLoop();
+    };
+    this.onContextRestored = () => {
+      this.applyImmediateState(this.lastCubeState, this.currentViewRot);
+      this.requestSingleRender();
+    };
+    canvas.addEventListener('webglcontextlost', this.onContextLost);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+
+    this.resizeObserver = new ResizeObserver((entries) => {
+      if (this.disposed) return;
+      for (const entry of entries) {
+        const w = Math.max(Math.floor(entry.contentRect.width), 1);
+        const h = Math.max(Math.floor(entry.contentRect.height), 1);
+        this.renderer.setSize(w, h, false);
+        this.updateCameraFraming(w, h);
+        this.requestSingleRender();
+      }
+    });
+    this.resizeObserver.observe(container);
+
+    this.requestSingleRender();
+  }
+
+  private updateCameraFraming(width: number, height: number): void {
+    const aspect = width / height;
+    this.camera.aspect = aspect;
+
+    // Direction vector for refined 3/4 isometric-front framing (Front dominant, Top & Right clearly legible)
+    const dirX = 0.36;
+    const dirY = 0.31;
+    const dirZ = 0.88;
+    const dirLen = Math.hypot(dirX, dirY, dirZ);
+    const nx = dirX / dirLen;
+    const ny = dirY / dirLen;
+    const nz = dirZ / dirLen;
+
+    const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
+    const tanHalfFov = Math.tan(halfFovRad);
+
+    // Ensure the full cube (+ mid-turn diagonal) fits cleanly between Top HUD and Bottom Control Guide
+    const isPortrait = aspect < 0.85;
+    const verticalFillDistance = (isPortrait ? 3.55 : 3.25) / tanHalfFov;
+    const horizontalFillDistance = 2.85 / (tanHalfFov * Math.max(aspect, 0.42));
+    const dist = Math.max(verticalFillDistance, horizontalFillDistance);
+
+    // Shift lookAt target slightly downward so cube centers in the clear middle band above the guide dock
+    const targetY = isPortrait ? -0.92 : -0.78;
+    this.camera.position.set(nx * dist, ny * dist + targetY * 0.35, nz * dist);
+    this.camera.lookAt(0, targetY, 0);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private buildCubies(initialCube: CubeState): void {
+    const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 2, CUBIE_RADIUS);
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: '#171a22',
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const stickerGeo = createRoundedStickerGeometry();
+
+    const stickerMaterials = new Map<StickerColor, THREE.MeshPhysicalMaterial>();
+    (Object.keys(STICKER_HEX) as StickerColor[]).forEach((color) => {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: STICKER_HEX[color],
+        roughness: 0.24,
+        metalness: 0.02,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.18,
+      });
+      stickerMaterials.set(color, mat);
+      this.disposables.push(mat);
+    });
+
+    this.disposables.push(bodyGeo, bodyMat, stickerGeo);
+
+    for (const cubie of initialCube.cubies) {
+      const group = new THREE.Group();
+      group.name = `cubie_${cubie.id}`;
+
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      if (!this.isSoftwareGl) {
+        body.castShadow = true;
+        body.receiveShadow = true;
+      }
+      group.add(body);
+
+      for (const faceKey of FACE_KEYS) {
+        const stickerColor = cubie.localStickers[faceKey];
+        if (!stickerColor) continue;
+
+        const stickerMat = stickerMaterials.get(stickerColor)!;
+        const sticker = new THREE.Mesh(stickerGeo, stickerMat);
+        const normal = FACE_NORMALS[faceKey];
+
+        sticker.position.set(
+          normal[0] * STICKER_OFFSET,
+          normal[1] * STICKER_OFFSET,
+          normal[2] * STICKER_OFFSET,
+        );
+
+        // Orient sticker outward along face normal
+        if (faceKey === 'U') sticker.rotation.x = -Math.PI / 2;
+        else if (faceKey === 'D') sticker.rotation.x = Math.PI / 2;
+        else if (faceKey === 'R') sticker.rotation.y = Math.PI / 2;
+        else if (faceKey === 'L') sticker.rotation.y = -Math.PI / 2;
+        else if (faceKey === 'B') sticker.rotation.y = Math.PI;
+
+        group.add(sticker);
+      }
+
+      this.cubieGroups.set(cubie.id, group);
+      this.cubeRootGroup.add(group);
+    }
+  }
+
+  private applyImmediateState(cube: CubeState, viewRot: IntMat3): void {
+    // Detach anything still inside pivotGroup cleanly
+    while (this.pivotGroup.children.length > 0) {
+      const child = this.pivotGroup.children[0];
+      this.pivotGroup.remove(child);
+      this.cubeRootGroup.add(child);
+    }
+    this.pivotGroup.rotation.set(0, 0, 0);
+
+    for (const cubie of cube.cubies) {
+      const group = this.cubieGroups.get(cubie.id);
+      if (!group) continue;
+      group.position.set(
+        cubie.pos[0] * CUBIE_STEP,
+        cubie.pos[1] * CUBIE_STEP,
+        cubie.pos[2] * CUBIE_STEP,
+      );
+      intMat3ToQuaternion(cubie.rot, group.quaternion);
+    }
+
+    intMat3ToQuaternion(viewRot, this.cubeRootGroup.quaternion);
+    this.lastCubeState = cube;
+    this.currentViewRot = viewRot;
+  }
+
+  public setOptions(options: CubeSceneOptions): void {
+    this.options = { ...options };
+  }
+
+  /**
+   * Immediately flushes pending animations and snaps to exact authoritative state
+   * (used on Reset, Scramble, or restoring saved state).
+   */
+  public syncImmediate(cube: CubeState, viewRot: IntMat3): void {
+    this.queue = [];
+    this.activeTask = null;
+    this.clearActiveHighlightGeometry();
+    this.applyImmediateState(cube, viewRot);
+    if (this.previewMove) {
+      this.showHighlightForMove(this.previewMove, 0.85);
+    }
+    this.requestSingleRender();
+  }
+
+  public enqueueMove(
+    move: CubeMove,
+    stateBefore: CubeState,
+    stateAfter: CubeState,
+    highlightScreenMove?: ScreenMove,
+  ): void {
+    this.lastCubeState = stateAfter;
+
+    if (this.options.reducedMotion) {
+      // Brief crisp slab highlight then instant snap
+      this.queue = [];
+      this.activeTask = null;
+      this.applyImmediateState(stateAfter, this.currentViewRot);
+      if (highlightScreenMove) {
+        this.showHighlightForMove(highlightScreenMove, 0.85);
+        window.setTimeout(() => {
+          if (!this.disposed && !this.previewMove) {
+            this.clearActiveHighlightGeometry();
+            this.requestSingleRender();
+          }
+        }, 120);
+      }
+      this.requestSingleRender();
+      return;
+    }
+
+    // If queue grows too deep during extreme key-mashing, compact older tasks safely
+    if (this.queue.length >= MAX_VISUAL_QUEUE) {
+      const latestView = this.currentViewRot;
+      this.queue = [];
+      this.activeTask = null;
+      this.applyImmediateState(stateBefore, latestView);
+    }
+
+    this.queue.push({
+      kind: 'move',
+      move,
+      stateBefore,
+      stateAfter,
+      highlightScreenMove,
+    });
+    this.ensureLoopRunning();
+  }
+
+  public enqueueViewTurn(targetViewRot: IntMat3): void {
+    this.currentViewRot = targetViewRot;
+
+    if (this.options.reducedMotion) {
+      this.queue = [];
+      this.activeTask = null;
+      this.applyImmediateState(this.lastCubeState, targetViewRot);
+      this.requestSingleRender();
+      return;
+    }
+
+    if (this.queue.length >= MAX_VISUAL_QUEUE) {
+      this.queue = [];
+      this.activeTask = null;
+      this.applyImmediateState(this.lastCubeState, targetViewRot);
+      this.requestSingleRender();
+      return;
+    }
+
+    this.queue.push({
+      kind: 'view',
+      targetViewRot,
+    });
+    this.ensureLoopRunning();
+  }
+
+  public setPreviewHighlight(screenMove: ScreenMove | null): void {
+    this.previewMove = screenMove;
+    if (this.activeTask) return; // Don't clobber active move highlight
+    if (screenMove) {
+      this.showHighlightForMove(screenMove, 0.85);
+    } else {
+      this.clearActiveHighlightGeometry();
+    }
+    this.requestSingleRender();
+  }
+
+  public triggerSolvedPulse(): void {
+    if (this.options.reducedMotion) return;
+    this.solvedPulseMs = 0;
+    this.ensureLoopRunning();
+  }
+
+  private clearActiveHighlightGeometry(): void {
+    if (this.highlightLines) {
+      this.highlightRoot.remove(this.highlightLines);
+      this.highlightLines.geometry.dispose();
+      this.highlightLines = null;
+    }
+    if (this.highlightFill) {
+      this.highlightRoot.remove(this.highlightFill);
+      this.highlightFill.geometry.dispose();
+      this.highlightFill = null;
+    }
+  }
+
+  private showHighlightForMove(screenMove: ScreenMove, intensity: number): void {
+    this.clearActiveHighlightGeometry();
+
+    const span = screenMove.layers.length === 2 ? 2.04 : 1.04;
+    const centerCoord =
+      screenMove.layers.reduce<number>((sum, l) => sum + l, 0) / screenMove.layers.length;
+    const full = 3.12;
+
+    let sx = full;
+    let sy = full;
+    let sz = full;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+
+    if (screenMove.axis === 'x') {
+      sx = span;
+      cx = centerCoord * CUBIE_STEP;
+    } else if (screenMove.axis === 'y') {
+      sy = span;
+      cy = centerCoord * CUBIE_STEP;
+    } else {
+      sz = span;
+      cz = centerCoord * CUBIE_STEP;
+    }
+
+    const accentHex = screenMove.isWide ? '#f59e0b' : '#60a5fa';
+    this.highlightLineMat.color.set(accentHex);
+    this.highlightLineMat.opacity = Math.max(0, Math.min(1, intensity));
+    this.highlightFillMat.color.set(accentHex);
+    this.highlightFillMat.opacity = Math.max(0, Math.min(0.14, intensity * 0.11));
+
+    const boxGeo = new THREE.BoxGeometry(sx, sy, sz);
+    const edgesGeo = new THREE.EdgesGeometry(boxGeo);
+
+    this.highlightLines = new THREE.LineSegments(edgesGeo, this.highlightLineMat);
+    this.highlightLines.position.set(cx, cy, cz);
+    this.highlightRoot.add(this.highlightLines);
+
+    this.highlightFill = new THREE.Mesh(boxGeo, this.highlightFillMat);
+    this.highlightFill.position.set(cx, cy, cz);
+    this.highlightRoot.add(this.highlightFill);
+  }
+
+  private startNextTaskIfIdle(): void {
+    if (this.activeTask || this.queue.length === 0) return;
+
+    const next = this.queue.shift()!;
+    const catchup = 1 / (1 + this.queue.length * 0.42);
+
+    if (next.kind === 'move') {
+      // Ensure cubies sit at exact stateBefore before pivoting
+      this.applyCubieTransformsOnly(next.stateBefore);
+
+      const axisIdx = getAxisIndex(next.move.axis);
+      const cubieIds = next.stateBefore.cubies
+        .filter((c) => next.move.layers.includes(c.pos[axisIdx]))
+        .map((c) => c.id);
+
+      const leadInMs = this.queue.length === 0 ? 32 : 10;
+      const turnMs = Math.max(65, this.options.speedMs * catchup);
+
+      if (next.highlightScreenMove) {
+        this.showHighlightForMove(next.highlightScreenMove, 0.95);
+      }
+
+      this.activeTask = {
+        kind: 'move',
+        move: next.move,
+        stateAfter: next.stateAfter,
+        elapsedMs: 0,
+        leadInMs,
+        turnMs,
+        cubieIds,
+        attached: false,
+      };
+    } else {
+      const startQuat = this.cubeRootGroup.quaternion.clone();
+      const targetQuat = intMat3ToQuaternion(next.targetViewRot, new THREE.Quaternion());
+      const durationMs = Math.max(85, this.options.speedMs * 1.05 * catchup);
+
+      this.clearActiveHighlightGeometry();
+      this.activeTask = {
+        kind: 'view',
+        startQuat,
+        targetQuat,
+        elapsedMs: 0,
+        durationMs,
+      };
+    }
+  }
+
+  private applyCubieTransformsOnly(cube: CubeState): void {
+    while (this.pivotGroup.children.length > 0) {
+      const child = this.pivotGroup.children[0];
+      this.pivotGroup.remove(child);
+      this.cubeRootGroup.add(child);
+    }
+    this.pivotGroup.rotation.set(0, 0, 0);
+
+    for (const cubie of cube.cubies) {
+      const group = this.cubieGroups.get(cubie.id);
+      if (!group) continue;
+      group.position.set(
+        cubie.pos[0] * CUBIE_STEP,
+        cubie.pos[1] * CUBIE_STEP,
+        cubie.pos[2] * CUBIE_STEP,
+      );
+      intMat3ToQuaternion(cubie.rot, group.quaternion);
+    }
+  }
+
+  private stepSimulation(dtMs: number): boolean {
+    let needsMoreFrames = false;
+
+    this.startNextTaskIfIdle();
+
+    if (this.activeTask) {
+      needsMoreFrames = true;
+      const task = this.activeTask;
+      task.elapsedMs += dtMs;
+
+      if (task.kind === 'move') {
+        if (task.elapsedMs < task.leadInMs) {
+          // Pre-turn layer highlight telegraph
+          return true;
+        }
+
+        if (!task.attached) {
+          this.pivotGroup.rotation.set(0, 0, 0);
+          for (const id of task.cubieIds) {
+            const g = this.cubieGroups.get(id);
+            if (g) {
+              this.cubeRootGroup.remove(g);
+              this.pivotGroup.add(g);
+            }
+          }
+          task.attached = true;
+        }
+
+        const rawT = Math.min(1, (task.elapsedMs - task.leadInMs) / task.turnMs);
+        // Smooth cubic ease-out
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const angle = task.move.turns * (Math.PI / 2) * eased;
+
+        if (task.move.axis === 'x') this.pivotGroup.rotation.set(angle, 0, 0);
+        else if (task.move.axis === 'y') this.pivotGroup.rotation.set(0, angle, 0);
+        else this.pivotGroup.rotation.set(0, 0, angle);
+
+        // Fade out layer highlight smoothly as turn progresses
+        if (this.highlightLines) {
+          const fade = Math.max(0, 1 - rawT * 1.45);
+          this.highlightLineMat.opacity = fade * 0.9;
+          this.highlightFillMat.opacity = fade * 0.1;
+        }
+
+        if (rawT >= 1) {
+          // Snap strictly to authoritative discrete integer state
+          this.applyCubieTransformsOnly(task.stateAfter);
+          this.activeTask = null;
+          if (this.queue.length === 0) {
+            if (this.previewMove) {
+              this.showHighlightForMove(this.previewMove, 0.85);
+            } else {
+              this.clearActiveHighlightGeometry();
+            }
+          } else {
+            this.startNextTaskIfIdle();
+          }
+        }
+      } else {
+        const rawT = Math.min(1, task.elapsedMs / task.durationMs);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        _quatA.copy(task.startQuat);
+        _quatB.copy(task.targetQuat);
+        this.cubeRootGroup.quaternion.slerpQuaternions(_quatA, _quatB, eased);
+
+        if (rawT >= 1) {
+          this.cubeRootGroup.quaternion.copy(task.targetQuat);
+          this.activeTask = null;
+          if (this.queue.length === 0 && this.previewMove) {
+            this.showHighlightForMove(this.previewMove, 0.85);
+          } else {
+            this.startNextTaskIfIdle();
+          }
+        }
+      }
+    }
+
+    // Subtle celebration lift/scale pulse on solve
+    if (this.solvedPulseMs >= 0) {
+      needsMoreFrames = true;
+      this.solvedPulseMs += dtMs;
+      const total = 650;
+      const p = Math.min(1, this.solvedPulseMs / total);
+      const lift = Math.sin(p * Math.PI) * 0.16;
+      const scale = 1 + Math.sin(p * Math.PI) * 0.035;
+      this.cubeRootGroup.position.y = lift;
+      this.cubeRootGroup.scale.setScalar(scale);
+      if (p >= 1) {
+        this.solvedPulseMs = -1;
+        this.cubeRootGroup.position.y = 0;
+        this.cubeRootGroup.scale.setScalar(1);
+      }
+    }
+
+    return needsMoreFrames || this.queue.length > 0;
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl && typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (status === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 65);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = window.setTimeout(cb, 65);
+    }
+  }
+
+  private requestSingleRender(): void {
+    if (this.disposed || this.isLoopRunning) return;
+    if (this.renderBusy) {
+      this.renderDirty = true;
+      return;
+    }
+    this.renderBusy = true;
+    this.frameId = requestAnimationFrame(() => {
+      if (this.disposed) return;
+      this.renderDirty = false;
+      this.renderer.render(this.scene, this.camera);
+      const done = () => {
+        this.renderBusy = false;
+        if (this.renderDirty && !this.disposed && !this.isLoopRunning) {
+          this.requestSingleRender();
+        }
+      };
+      if (this.isSoftwareGl) this.afterDraw(done);
+      else done();
+    });
+  }
+
+  private ensureLoopRunning(): void {
+    if (this.disposed || this.isLoopRunning) return;
+    this.isLoopRunning = true;
+    this.lastFrameTime = performance.now();
+
+    const tick = () => {
+      if (this.disposed) return;
+      const now = performance.now();
+      // Clamp dt to 60ms max so tab switches never jump awkwardly
+      const dtMs = Math.min(Math.max(now - this.lastFrameTime, 1), 60);
+      this.lastFrameTime = now;
+
+      const keepRunning = this.stepSimulation(dtMs);
+      this.renderer.render(this.scene, this.camera);
+
+      if (keepRunning) {
+        if (this.isSoftwareGl) {
+          this.afterDraw(tick);
+        } else {
+          this.frameId = requestAnimationFrame(tick);
+        }
+      } else {
+        this.isLoopRunning = false;
+        this.renderBusy = false;
+      }
+    };
+
+    if (this.isSoftwareGl) {
+      this.frameId = requestAnimationFrame(tick);
+    } else {
+      this.frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  private stopLoop(): void {
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.isLoopRunning = false;
+    this.renderBusy = false;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopLoop();
+    this.resizeObserver.disconnect();
+    this.clearActiveHighlightGeometry();
+
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.renderer.dispose();
+    if (canvas.parentElement === this.container) {
+      this.container.removeChild(canvas);
+    }
+  }
+}
+
+// Keep unused scratch ref cleanly typed
+void _axisVec;

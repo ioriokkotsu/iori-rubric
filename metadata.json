@@ -1,0 +1,6 @@
+{
+  "name": "IoriRubric",
+  "description": "A minimal 3D 3×3×3 twisty cube puzzle built around an intuitive QWE/ASD/ZXC keyboard control system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
