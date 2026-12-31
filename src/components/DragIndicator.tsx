@@ -12,6 +12,7 @@ export type DragIndicatorState =
       readonly label: string;
       readonly isWide: boolean;
       readonly canCommit: boolean;
+      readonly angle: number;
     }
   | {
       readonly kind: 'face';
@@ -21,6 +22,7 @@ export type DragIndicatorState =
       readonly label: string;
       readonly isWide: boolean;
       readonly canCommit: boolean;
+      readonly angle: number;
     }
   | {
       readonly kind: 'view';
@@ -36,15 +38,17 @@ export type DragIndicatorState =
       readonly message: string;
     };
 
-interface DragIndicatorProps {
-  indicator: DragIndicatorState | null;
+export interface DragIndicatorHandle {
+  update(indicator: DragIndicatorState | null): void;
 }
 
-export const DragIndicator: React.FC<DragIndicatorProps> = ({ indicator }) => {
+export const DragIndicator = React.forwardRef<DragIndicatorHandle>(function DragIndicator(_, ref) {
+  const [indicator, update] = React.useState<DragIndicatorState | null>(null);
+  React.useImperativeHandle(ref, () => ({ update }), []);
   if (!indicator) return null;
 
-  const left = Math.max(12, Math.min(indicator.x + 16, window.innerWidth - 190));
-  const top = Math.max(12, Math.min(indicator.y - 36, window.innerHeight - 52));
+  const left = Math.max(12, Math.min(indicator.x + 16, window.innerWidth - 213));
+  const top = Math.max(12, Math.min(indicator.y - 55, window.innerHeight - 52));
 
   if (indicator.kind === 'invalid') {
     return (
@@ -106,6 +110,7 @@ export const DragIndicator: React.FC<DragIndicatorProps> = ({ indicator }) => {
           />
         )}
         <span>{indicator.label}</span>
+        <span className="font-mono tabular-nums">{Math.floor(indicator.angle * 180 / Math.PI)}°</span>
       </div>
     );
   }
@@ -144,9 +149,10 @@ export const DragIndicator: React.FC<DragIndicatorProps> = ({ indicator }) => {
         />
       </svg>
       <span>{indicator.label}</span>
+        <span className="font-mono tabular-nums">{Math.floor(indicator.angle * 180 / Math.PI)}°</span>
       {indicator.isWide && (
         <span className="font-mono text-[10px] font-bold text-[#fbbf24]">2×</span>
       )}
     </div>
   );
-};
+});

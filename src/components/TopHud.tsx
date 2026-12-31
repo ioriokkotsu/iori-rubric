@@ -51,7 +51,7 @@ export const TopHud: React.FC<TopHudProps> = ({
       : `${controlLabel} · No timed best yet`;
 
   return (
-    <header className="fixed top-0 left-0 right-0 z-20 pointer-events-none px-3 pt-2.5 sm:px-6 sm:pt-4">
+    <header className="game-hud relative z-20 pointer-events-none px-3 pt-2.5 sm:px-6 sm:pt-4">
       <div className="max-w-6xl mx-auto flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 sm:gap-4">
         {/* Left: Brand + Gameplay Mode selector */}
         <div className="flex items-center gap-2 sm:gap-4 pointer-events-auto min-w-0">
@@ -75,7 +75,7 @@ export const TopHud: React.FC<TopHudProps> = ({
               <rect x="14.75" y="23" width="6.5" height="6.5" rx="1.2" fill="#f2f4f8" />
               <rect x="23" y="23" width="6.5" height="6.5" rx="1.2" fill="#e56514" />
             </svg>
-            <span className="text-sm sm:text-base font-bold tracking-tight text-[#f4f6fa] whitespace-nowrap">
+            <span className="hud-brand text-sm sm:text-base font-bold tracking-tight text-[#f4f6fa] whitespace-nowrap">
               IoriRubric
             </span>
           </div>

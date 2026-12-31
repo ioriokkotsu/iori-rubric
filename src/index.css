@@ -42,3 +42,230 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Keep raycasting and framing tied to the available play area, even when
+   the guide wraps or the mobile browser changes its visible height. */
+.game-board {
+  display: grid;
+  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.cube-stage { grid-area: 3 / 1; touch-action: none; }
+.game-hud { grid-area: 1 / 1; }
+.guide-panel { grid-area: 4 / 1; }
+.title-overlay { display: contents; }
+.title-overlay > :first-child { grid-area: 1 / 1; padding: 26px 32px 0; }
+.title-actions { grid-area: 4 / 1; padding: 0 16px 28px; }
+.touch-hint { display: none; }
+.wide-toggle { cursor: pointer; height: 42px; color: #cfd7e6; border: 1px solid #30394b; background: #161a24; }
+.guide-actions .wide-toggle { border-width: 1px; height: 36px; }
+.wide-toggle[aria-pressed="true"] { color: #fcd34d; border-color: #f59e0b; background: #422a0d; }
+@media (pointer: coarse) {
+  .touch-hint { display: inline; }
+  .key-hint { display: none; }
+}
+@media (max-width: 1150px) {
+  [data-testid="tutorial-banner"] {
+    position: relative;
+    inset: auto;
+    grid-area: 2 / 1;
+    justify-self: center;
+    width: min(96%, 650px);
+    max-height: 23dvh;
+    overflow-y: auto;
+    margin-top: 6px;
+    padding: 8px 12px;
+  }
+  [data-testid="tutorial-banner"] > p { margin-top: 4px; padding-block: 2px; }
+  [data-testid="tutorial-banner"] > div:last-child { margin-top: 4px; }
+}
+@media (max-width: 820px) {
+  .hud-brand { display: none; }
+  .game-hud { padding-inline: 10px; }
+  [data-testid="best-readout"] { flex-wrap: wrap; justify-content: center; line-height: 1.2; }
+  [data-testid="best-readout"] > :nth-child(2) { display: none; }
+  [data-testid="keyboard-guide-dock"] > div { gap: 8px; }
+  [data-testid="qwe-grid"] > button { min-width: 0; }
+}
+@media (max-width: 639px), (max-height: 520px) {
+  .title-overlay > :first-child { padding: 14px 16px 0; }
+  .title-actions { padding: 0 10px 16px; gap: 10px; }
+  .title-actions > div > button { padding-inline: 12px; }
+  .guide-handle { gap: 4px; }
+  .guide-handle button { min-height: 36px; padding-inline: 8px; white-space: nowrap; }
+  .guide-actions button, .guide-compass button { height: 39px; }
+  .guide-actions .modifier-button { height: 44px; }
+  .guide-actions button { padding-inline: 4px; }
+  .guide-compass button { width: 41px; }
+}
+@media (max-width: 370px) {
+  .game-hud > div > :first-child > :first-child, .guide-actions > div:last-child svg { display: none; }
+  .game-hud { padding-inline: 6px; }
+  .game-hud > div { column-gap: 2px; }
+  .guide-compass button { width: 37px; }
+  .guide-handle > span { font-size: 10px; }
+}
+@media (min-width: 560px) and (max-height: 520px) {
+  .game-board[data-phase="playing"][data-guide="true"] {
+    grid-template: auto auto minmax(0,1fr) / minmax(0,1fr) min(41%,320px);
+  }
+  .game-hud { grid-area: 1 / 1 / 2 / -1; padding-top: 5px; }
+  .game-hud > div { flex-wrap: nowrap; }
+  .game-hud [aria-live] { order: 2; width: auto; }
+  .game-hud > div > :last-child { order: 3; }
+  .game-hud [data-testid="best-readout"], .game-hud [data-testid="assisted-indicator"] { display: none; }
+  .game-board[data-guide="true"] .guide-panel { grid-area: 2 / 2 / 4 / 3; overflow-y: auto; padding: 4px 8px 5px 0; }
+  [data-testid="keyboard-guide-dock"] { padding: 6px; }
+  [data-testid="keyboard-guide-dock"] > div { flex-direction: column; }
+  [data-testid="qwe-grid"] { width: 100%; order: 1; gap: 4px; }
+  [data-testid="qwe-grid"] > button { width: 100%; height: 36px; }
+  .guide-actions { width: 100%; order: 2; gap: 4px; }
+  .guide-actions > div:first-child > div:first-child, .guide-actions > div:last-child svg,
+  .guide-compass > div:first-child, .guide-compass [role="group"] > div { display: none; }
+  .guide-actions > div:last-child { grid-template-columns: repeat(4,1fr); }
+  .guide-compass, .guide-compass [role="group"] { display: flex; width: 100%; justify-content: space-around; }
+  .guide-actions button, .guide-compass button, .guide-actions .modifier-button { height: 33px; font-size: 10px; }
+  .guide-handle { margin-bottom: 3px; }
+  .guide-handle button { min-height: 29px; }
+  .title-actions { gap: 4px; padding-bottom: 8px; }
+  .title-actions p { display: none; }
+}
+
+.collection-button, .collection button {
+  border-radius: 12px;
+  cursor: pointer;
+  background: #181d28;
+  border: 1px solid #2a3140;
+  text-align: left;
+  color: #edf3fc;
+  font-size: 14px;
+  font-weight: 600;
+}
+.collection-button, .collection-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  width: 100%;
+}
+.collection-button svg, .collection header svg, .collection-list button > svg:last-child { color: #83baff; }
+.collection-button > svg:last-child, .collection-list button > svg:last-child { margin-left: auto; }
+.collection-button small, .collection small { display: block; font-weight: 400; font-size: 12px; color: #a8b6ce; }
+.title-overlay .collection-button { width: auto; }
+.collection-button:hover, .collection button:hover { background: #21293a; border-color: #465677; }
+.game-board[data-phase="collection"] {
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) clamp(330px, 33vw, 450px);
+}
+.collection { display: contents; }
+[data-phase="collection"] .cube-stage { grid-area: 2 / 1; pointer-events: none; }
+.collection header {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 28px 32px 0;
+  font-weight: 650;
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.collection-caption { grid-area: 3 / 1; text-align: center; padding: 0 12px 4dvh; }
+.collection-caption span {
+  color: #8ebefe;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.collection-caption h2 { font-size: clamp(22px, 2.5vw, 36px); font-weight: 650; letter-spacing: -0.035em; }
+.collection-caption p { color: #a9b4c9; font-size: 14px; }
+.collection-panel {
+  grid-area: 1 / 2 / -1 / 3;
+  background: #11151e;
+  border-left: 1px solid #242a37;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  padding: clamp(14px, 2vw, 32px);
+  min-height: 0;
+}
+.collection-list { display: grid; gap: 9px; overflow-y: auto; padding: 4px; margin: -4px; }
+.collection-list button { min-height: 60px; padding-block: clamp(6px, 1.7dvh, 22px); }
+.collection-list button[aria-pressed="true"] { border-color: #78afff; background: #1a2c46; }
+.swatch { width: 44px; flex: none; }
+.collection footer { display: grid; grid-template-columns: 2fr 3fr; gap: 10px; }
+.collection footer button { text-align: center; min-height: 46px; }
+.collection footer button:last-child { background: #e7f1ff; color: #0f1b2e; }
+.collection footer button:last-child:hover { background: #fff; }
+.inspect-angle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #bbc7de;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.inspect-angle span { font-variant-numeric: tabular-nums; width: 3ch; text-align: right; }
+.inspect-angle input { height: 36px; min-width: 0; flex: 1; accent-color: #78afff; cursor: pointer; }
+@media (max-width: 800px), (max-height: 650px) {
+  .title-overlay .collection-button { font-size: 12px; gap: 6px; padding: 10px; }
+  .title-overlay .collection-button > svg:last-child { display: none; }
+  .collection header { font-size: 18px; padding: 12px 16px 0; gap: 9px; }
+  .collection-caption { padding-bottom: 12px; }
+  .collection-caption h2 { font-size: 18px; }
+  .collection-caption p { font-size: 12px; }
+  .collection-panel { gap: 10px; padding: 12px; }
+  .collection-list button { gap: 8px; padding: 7px; font-size: 13px; line-height: 1.3; }
+  .swatch { width: 32px; }
+  .collection small { font-size: 11px; margin-top: 2px; }
+}
+@media (max-width: 700px) and (orientation: portrait), (max-width: 550px) {
+  .game-board[data-phase="collection"] { grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr); }
+  .collection-panel { grid-area: 4 / 1; max-height: 49dvh; border: 0; border-top: 1px solid #242a37; }
+  .collection-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .collection-list button { font-size: 12px; min-height: 58px; }
+  .collection-list button > svg:last-child { display: none; }
+  .collection-button > svg, .collection-list .swatch { flex-shrink: 0; }
+}
+@media (max-height: 520px) {
+  .collection-panel { gap: 5px; }
+  .collection-list { gap: 5px; }
+  .collection-list button { min-height: 48px; }
+  .collection-caption span, .collection-caption p { display: none; }
+  .collection footer button { min-height: 38px; }
+}
+@media (max-width: 370px) {
+  .title-overlay > :first-child { padding-inline: 10px; gap: 3px; }
+  .title-overlay > :first-child > div { gap: 6px; }
+  .title-overlay .collection-button { padding-inline: 6px; }
+  .collection-list .swatch { width: 24px; }
+}
+
+/* Let fast successive taps on the guide go straight to the controls. */
+.game-board button { touch-action: manipulation; }
+@media (max-width: 639px) {
+  .guide-handle:has(.wide-toggle) { width: 100%; justify-content: space-between; }
+  .guide-handle .wide-toggle { min-width: 48px; height: 44px; }
+}
+@media (max-width: 639px) and (max-height: 700px) {
+  .game-hud [data-testid="best-readout"] { display: none; }
+  .game-hud { padding-top: 5px; }
+  .guide-panel { padding: 0 6px 6px; }
+  [data-testid="keyboard-guide-dock"] { padding: 7px; }
+  [data-testid="keyboard-guide-dock"] > div {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 7px;
+  }
+  [data-testid="qwe-grid"] { gap: 4px; }
+  [data-testid="qwe-grid"] > button { height: 42px; padding-inline: 4px; }
+  .guide-actions { gap: 4px; }
+  .guide-actions > div:last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .guide-actions button, .guide-actions .modifier-button { height: 42px; font-size: 10px; justify-content: center; }
+  .guide-actions button svg, .guide-actions .modifier-button > span:last-child,
+  .guide-actions [data-testid="manual-cancel-button"] > span:last-child { display: none; }
+  .guide-compass { grid-column: 1 / -1; }
+  .guide-compass [role="group"] { flex: 1; justify-content: space-between; }
+  .guide-compass button { width: 100%; max-width: 60px; }
+}

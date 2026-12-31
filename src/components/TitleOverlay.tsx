@@ -1,8 +1,12 @@
+import type { CubeStyleId } from '../engine/cubeStyles';
+import { CollectionButton } from './CubeCollection';
 import React from 'react';
 import { Play, BookOpen } from 'lucide-react';
 import { ControlMode } from '../engine/manualControls';
 
 interface TitleOverlayProps {
+  onOpenCollection: () => void;
+  cubeStyle: CubeStyleId;
   controlMode: ControlMode;
   onSelectControlMode: (mode: ControlMode) => void;
   onStartPlay: () => void;
@@ -11,13 +15,15 @@ interface TitleOverlayProps {
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   controlMode,
+  cubeStyle,
+  onOpenCollection,
   onSelectControlMode,
   onStartPlay,
   onStartTutorial,
 }) => {
   return (
     <div
-      className="fixed inset-0 z-30 flex flex-col justify-between pointer-events-none px-6 py-7 sm:px-10 sm:py-9"
+      className="title-overlay z-30 flex flex-col justify-between pointer-events-none px-6 py-7 sm:px-10 sm:py-9"
       role="region"
       aria-label="Welcome to IoriRubric"
     >
@@ -48,14 +54,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               IoriRubric
             </h1>
             <p className="text-xs sm:text-sm text-[#94a0b8] mt-1">
-              3×3×3 keyboard twisty cube
+              3×3×3 twisty cube
             </p>
           </div>
         </div>
+        <CollectionButton current={cubeStyle} onClick={onOpenCollection} compact />
       </div>
 
       {/* Bottom negative-space action band (keeps center 3D cube 100% unobstructed) */}
-      <div className="flex flex-col items-center gap-3.5 pb-1 pointer-events-auto">
+      <div className="title-actions flex flex-col items-center gap-3.5 pb-1 pointer-events-auto">
         {/* Control Mode Selector: Classic vs Manual */}
         <div
           className="inline-flex items-center p-1 rounded-xl bg-[#141822]/95 border border-white/10"
@@ -123,9 +130,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
 
         <p className="text-xs text-[#8592ab] text-center tracking-wide">
-          {controlMode === 'classic'
+          <span className="touch-hint">Drag a layer to turn · Two fingers to view</span>
+          <span className="key-hint">{controlMode === 'classic'
             ? 'QWE / ASD / ZXC Turn · Shift Columns · Alt Wide · Arrows View · Space Scramble'
-            : 'Two-Key Grid (Q → E, Q → Z, S → E) · Hold Alt Wide · Esc Cancel · Arrows View'}
+            : 'Two-Key Grid (Q → E, Q → Z, S → E) · Hold Alt Wide · Esc Cancel · Arrows View'}</span>
         </p>
       </div>
     </div>

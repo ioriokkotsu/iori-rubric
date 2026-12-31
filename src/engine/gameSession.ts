@@ -9,6 +9,7 @@ import {
   isCubeSolved,
   validateCubeIntegrity,
 } from './cube';
+import { CubeStyleId, readCubeStyle } from './cubeStyles';
 import { ControlMode } from './manualControls';
 import { IDENTITY_MAT3, IntMat3, isValidRotationMat3 } from './math';
 
@@ -17,6 +18,7 @@ export type RotationSpeed = 'fast' | 'normal' | 'smooth';
 export type TimerStatus = 'idle' | 'ready' | 'running' | 'paused' | 'solved';
 
 export interface GameSettings {
+  readonly cubeStyle: CubeStyleId;
   readonly rotationSpeed: RotationSpeed;
   readonly reducedMotion: boolean;
   readonly showControlGuide: boolean;
@@ -64,6 +66,7 @@ export interface GameSession {
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
+  cubeStyle: 'original',
   rotationSpeed: 'normal',
   reducedMotion: false,
   showControlGuide: true,
@@ -545,6 +548,11 @@ export function redoPlayerMove(
   };
 }
 
+export function selectCubeStyle(session: GameSession, cubeStyle: CubeStyleId): GameSession {
+  if (cubeStyle === session.settings.cubeStyle) return session;
+  return { ...session, settings: { ...session.settings, cubeStyle } };
+}
+
 export function formatTimeMs(ms: number): string {
   const clamped = Math.max(0, Math.floor(ms));
   const totalTenths = Math.floor(clamped / 100);
@@ -643,6 +651,7 @@ export function loadSessionFromStorage(storage: StorageLike | null): GameSession
     }
 
     const settings: GameSettings = {
+      cubeStyle: readCubeStyle(parsed.settings?.cubeStyle),
       rotationSpeed:
         parsed.settings?.rotationSpeed === 'fast' ||
         parsed.settings?.rotationSpeed === 'normal' ||

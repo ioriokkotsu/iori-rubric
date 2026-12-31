@@ -1,18 +1,18 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createAppearance } from './cubeAppearance';
+import { CubeStyleId } from '../engine/cubeStyles';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CubeMove,
   CubeState,
-  FACE_KEYS,
-  FACE_NORMALS,
-  STICKER_HEX,
-  StickerColor,
   getAxisIndex,
 } from '../engine/cube';
 import { ScreenMove } from '../engine/controls';
 import {
   CubeSurfaceHit,
+  QUARTER_ANGLE,
+  buildLayerTrack,
+  settleAngle,
   FaceTangentProjection,
   Vec2,
   getFaceTangentAxes,
@@ -21,13 +21,7 @@ import {
 import { Axis, IntCoord, IntMat3, IntVec3 } from '../engine/math';
 
 const CUBIE_STEP = 1.0;
-const CUBIE_SIZE = 0.935;
-const CUBIE_RADIUS = 0.095;
-const STICKER_SIZE = 0.77;
-const STICKER_RADIUS = 0.11;
-const STICKER_DEPTH = 0.022;
-const STICKER_OFFSET = CUBIE_SIZE / 2 + 0.002;
-const HIT_BOX_HALF = 1.52;
+const HIT_BOX_HALF = 1.5;
 const MAX_VISUAL_QUEUE = 8;
 
 // Module-scope reusable scratch objects (zero GC inside animation frames or pointermove)
@@ -41,6 +35,7 @@ const _projA = new THREE.Vector3();
 const _projB = new THREE.Vector3();
 const _dragQuat = new THREE.Quaternion();
 const _baseQuat = new THREE.Quaternion();
+const _facePlane = new THREE.Plane();
 const _zAxis = new THREE.Vector3(0, 0, 1);
 
 function detectSoftwareWebGL(): boolean {
@@ -66,33 +61,6 @@ function intMat3ToQuaternion(m: IntMat3, target: THREE.Quaternion): THREE.Quater
     0,    0,    0,    1,
   );
   return target.setFromRotationMatrix(_mat4);
-}
-
-function createRoundedStickerGeometry(): THREE.ExtrudeGeometry {
-  const half = STICKER_SIZE / 2;
-  const r = STICKER_RADIUS;
-  const shape = new THREE.Shape();
-
-  shape.moveTo(-half + r, -half);
-  shape.lineTo(half - r, -half);
-  shape.quadraticCurveTo(half, -half, half, -half + r);
-  shape.lineTo(half, half - r);
-  shape.quadraticCurveTo(half, half, half - r, half);
-  shape.lineTo(-half + r, half);
-  shape.quadraticCurveTo(-half, half, -half, half - r);
-  shape.lineTo(-half, -half + r);
-  shape.quadraticCurveTo(-half, -half, -half + r, -half);
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: STICKER_DEPTH,
-    bevelEnabled: true,
-    bevelThickness: 0.012,
-    bevelSize: 0.012,
-    bevelSegments: 2,
-    curveSegments: 6,
-  });
-  geo.center();
-  return geo;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -149,6 +117,7 @@ export class CubeScene {
 
   private readonly cubeRootGroup: THREE.Group;
   private readonly pivotGroup: THREE.Group;
+  private appearance: ReturnType<typeof createAppearance>;
   private readonly cubieGroups = new Map<string, THREE.Group>();
 
   // Highlight frame for pre-turn / hover layer preview (in screen space)
@@ -166,18 +135,28 @@ export class CubeScene {
 
   // Lightweight proxy box & reusable sticker hover highlight for native mouse raycasting
   private readonly hitBoxMesh: THREE.Mesh;
+  private readonly pickFaces: THREE.Mesh[] = [];
+  private liveTurn: { axis: Axis; angle: number } | null = null;
   private readonly hoverRoot: THREE.Group;
   private lastHoverKey: string | null = null;
   private isShiftViewPreviewing = false;
 
   // Shared disposable resources
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private readonly envTexture: THREE.Texture | null = null;
 
   // Animation & rendering loop state
   private options: CubeSceneOptions;
   private queue: VisualTask[] = [];
   private activeTask:
+    | {
+        kind: 'settle';
+        axis: Axis;
+        start: number;
+        target: number;
+        stateAfter: CubeState;
+        elapsedMs: number;
+        durationMs: number;
+      }
     | {
         kind: 'move';
         move: CubeMove;
@@ -185,7 +164,7 @@ export class CubeScene {
         elapsedMs: number;
         leadInMs: number;
         turnMs: number;
-        cubieIds: string[];
+        stateBefore: CubeState;
         attached: boolean;
       }
     | {
@@ -207,6 +186,7 @@ export class CubeScene {
   private renderBusy = false;
   private renderDirty = false;
   private disposed = false;
+  private contextLost = false;
 
   private readonly onContextLost: (e: Event) => void;
   private readonly onContextRestored: () => void;
@@ -216,6 +196,7 @@ export class CubeScene {
     initialCube: CubeState,
     initialViewRot: IntMat3,
     options: CubeSceneOptions,
+    style: CubeStyleId = 'original',
   ) {
     this.container = container;
     this.lastCubeState = initialCube;
@@ -229,7 +210,7 @@ export class CubeScene {
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
 
-    this.camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 60);
+    this.camera = new THREE.PerspectiveCamera(26, width / height, 0.1, 60);
     this.updateCameraFraming(width, height);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -248,22 +229,29 @@ export class CubeScene {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const canvas = this.renderer.domElement;
+    canvas.style.touchAction = 'none';
     canvas.style.display = 'block';
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.setAttribute('data-testid', 'cube-canvas');
     container.appendChild(canvas);
 
-    // Studio Environment Reflection (RoomEnvironment on all devices for identical look)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    this.envTexture = envRT.texture;
-    this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = 0.55;
-    roomEnv.dispose();
-    pmrem.dispose();
-    this.disposables.push(envRT);
+    // Skip the costly environment bake on software renderers. A fill light
+    // substitutes for diffuse bounce while the same geometry stays in use.
+    if (!this.isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      const envRT = pmrem.fromScene(roomEnv, 0.04, 0.1, 100, { size: 128 });
+      this.scene.environment = envRT.texture;
+      this.scene.environmentIntensity = 0.55;
+      roomEnv.dispose();
+      pmrem.dispose();
+      this.disposables.push(envRT);
+    } else {
+      const fill = new THREE.DirectionalLight('#e2efff', 0.38);
+      fill.position.set(-4.5, -3, 8);
+      this.scene.add(fill, new THREE.AmbientLight('#ffffff', 1.3));
+    }
 
     // 3-Point Warm/Cool Studio Lighting Rig
     const hemiLight = new THREE.HemisphereLight('#c4d8f8', '#171a24', 0.95);
@@ -316,7 +304,7 @@ export class CubeScene {
     this.scene.add(this.cubeRootGroup);
 
     // Interior core so mid-turn gaps look solid dark mechanical plastic
-    const coreGeo = new THREE.BoxGeometry(2.35, 2.35, 2.35);
+    const coreGeo = new THREE.SphereGeometry(1.15, 20, 14);
     const coreMat = new THREE.MeshStandardMaterial({
       color: '#0b0d12',
       roughness: 0.9,
@@ -443,6 +431,7 @@ export class CubeScene {
       hoverRingMat,
     );
 
+    this.appearance = createAppearance(style, this.isSoftwareGl);
     this.buildCubies(initialCube);
     this.applyImmediateState(initialCube, initialViewRot);
 
@@ -453,11 +442,12 @@ export class CubeScene {
     // Handle WebGL context loss gracefully
     this.onContextLost = (e: Event) => {
       e.preventDefault();
+      this.contextLost = true;
       this.stopLoop();
     };
     this.onContextRestored = () => {
-      this.applyImmediateState(this.lastCubeState, this.currentViewRot);
-      this.requestSingleRender();
+      this.contextLost = false;
+      this.syncImmediate(this.lastCubeState, this.currentViewRot);
     };
     canvas.addEventListener('webglcontextlost', this.onContextLost);
     canvas.addEventListener('webglcontextrestored', this.onContextRestored);
@@ -482,9 +472,9 @@ export class CubeScene {
     this.camera.aspect = aspect;
 
     // Direction vector for refined 3/4 isometric-front framing (Front dominant, Top & Right clearly legible)
-    const dirX = 0.36;
-    const dirY = 0.31;
-    const dirZ = 0.88;
+    const dirX = 0.46;
+    const dirY = 0.41;
+    const dirZ = 0.82;
     const dirLen = Math.hypot(dirX, dirY, dirZ);
     const nx = dirX / dirLen;
     const ny = dirY / dirLen;
@@ -493,103 +483,40 @@ export class CubeScene {
     const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
     const tanHalfFov = Math.tan(halfFovRad);
 
-    // Ensure the full cube (+ mid-turn diagonal) fits cleanly between Top HUD and Bottom Control Guide
-    const isPortrait = aspect < 0.85;
-    const verticalFillDistance = (isPortrait ? 3.55 : 3.25) / tanHalfFov;
-    const horizontalFillDistance = 2.85 / (tanHalfFov * Math.max(aspect, 0.42));
-    const dist = Math.max(verticalFillDistance, horizontalFillDistance);
-
-    // Shift lookAt target slightly downward so cube centers in the clear middle band above the guide dock
-    const targetY = isPortrait ? -0.92 : -0.78;
-    this.camera.position.set(nx * dist, ny * dist + targetY * 0.35, nz * dist);
-    this.camera.lookAt(0, targetY, 0);
+    // The host occupies only the space between the HUD and controls.
+    // Reserve room for the longest diagonal traveled by a turning layer.
+    const dist = Math.max(2.62, 2.63 / aspect) / tanHalfFov;
+    this.camera.position.set(nx * dist, ny * dist, nz * dist);
+    this.camera.lookAt(0, 0, 0);
     this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
   }
 
-  private buildCubies(initialCube: CubeState): void {
-    const bodyGeo = new RoundedBoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE, 2, CUBIE_RADIUS);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: '#171a22',
-      roughness: 0.72,
-      metalness: 0.08,
-    });
-    const stickerGeo = createRoundedStickerGeometry();
-
-    const stickerMaterials = new Map<StickerColor, THREE.MeshPhysicalMaterial>();
-    (Object.keys(STICKER_HEX) as StickerColor[]).forEach((color) => {
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: STICKER_HEX[color],
-        roughness: 0.24,
-        metalness: 0.02,
-        clearcoat: 0.55,
-        clearcoatRoughness: 0.18,
-      });
-      stickerMaterials.set(color, mat);
-      this.disposables.push(mat);
-    });
-
-    this.disposables.push(bodyGeo, bodyMat, stickerGeo);
-
-    for (const cubie of initialCube.cubies) {
-      const group = new THREE.Group();
-      group.name = `cubie_${cubie.id}`;
-
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      if (!this.isSoftwareGl) {
-        body.castShadow = true;
-        body.receiveShadow = true;
+  private buildCubies(cube: CubeState): void {
+    this.pickFaces.length = 0;
+    for (const cubie of cube.cubies) {
+      let group = this.cubieGroups.get(cubie.id);
+      if (!group) {
+        group = new THREE.Group();
+        group.name = `cubie_${cubie.id}`;
+        this.cubieGroups.set(cubie.id, group);
+        this.cubeRootGroup.add(group);
       }
-      group.add(body);
-
-      for (const faceKey of FACE_KEYS) {
-        const stickerColor = cubie.localStickers[faceKey];
-        if (!stickerColor) continue;
-
-        const stickerMat = stickerMaterials.get(stickerColor)!;
-        const sticker = new THREE.Mesh(stickerGeo, stickerMat);
-        const normal = FACE_NORMALS[faceKey];
-
-        sticker.position.set(
-          normal[0] * STICKER_OFFSET,
-          normal[1] * STICKER_OFFSET,
-          normal[2] * STICKER_OFFSET,
-        );
-
-        // Orient sticker outward along face normal
-        if (faceKey === 'U') sticker.rotation.x = -Math.PI / 2;
-        else if (faceKey === 'D') sticker.rotation.x = Math.PI / 2;
-        else if (faceKey === 'R') sticker.rotation.y = Math.PI / 2;
-        else if (faceKey === 'L') sticker.rotation.y = -Math.PI / 2;
-        else if (faceKey === 'B') sticker.rotation.y = Math.PI;
-
-        group.add(sticker);
-      }
-
-      this.cubieGroups.set(cubie.id, group);
-      this.cubeRootGroup.add(group);
+      this.appearance.build(group, cubie, this.pickFaces, !this.isSoftwareGl);
     }
+  }
+
+  public setStyle(style: CubeStyleId): void {
+    if (this.appearance.id === style) return;
+    const previous = this.appearance;
+    this.appearance = createAppearance(style, this.isSoftwareGl);
+    this.buildCubies(this.lastCubeState);
+    previous.dispose();
+    this.requestSingleRender();
   }
 
   private applyImmediateState(cube: CubeState, viewRot: IntMat3): void {
-    // Detach anything still inside pivotGroup cleanly
-    while (this.pivotGroup.children.length > 0) {
-      const child = this.pivotGroup.children[0];
-      this.pivotGroup.remove(child);
-      this.cubeRootGroup.add(child);
-    }
-    this.pivotGroup.rotation.set(0, 0, 0);
-
-    for (const cubie of cube.cubies) {
-      const group = this.cubieGroups.get(cubie.id);
-      if (!group) continue;
-      group.position.set(
-        cubie.pos[0] * CUBIE_STEP,
-        cubie.pos[1] * CUBIE_STEP,
-        cubie.pos[2] * CUBIE_STEP,
-      );
-      intMat3ToQuaternion(cubie.rot, group.quaternion);
-    }
-
+    this.applyCubieTransformsOnly(cube);
     intMat3ToQuaternion(viewRot, this.cubeRootGroup.quaternion);
     this.lastCubeState = cube;
     this.currentViewRot = viewRot;
@@ -606,12 +533,79 @@ export class CubeScene {
   public syncImmediate(cube: CubeState, viewRot: IntMat3): void {
     this.queue = [];
     this.activeTask = null;
+    this.liveTurn = null;
+    this.solvedPulseMs = -1;
+    this.cubeRootGroup.position.y = 0;
+    this.cubeRootGroup.scale.setScalar(1);
+    this.isShiftViewPreviewing = false;
     this.clearActiveHighlightGeometry();
     this.applyImmediateState(cube, viewRot);
     if (this.previewMove) {
       this.showHighlightForMove(this.previewMove, 0.85);
     }
     this.requestSingleRender();
+  }
+
+  /** A new grab must start at the exact view and state used for picking. */
+  public prepareGrab(cube: CubeState, view: IntMat3): void {
+    if (this.activeTask || this.queue.length || this.liveTurn || this.isShiftViewPreviewing || this.solvedPulseMs >= 0) {
+      this.syncImmediate(cube, view);
+    }
+    this.scene.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  private setPivotAngle(axis: Axis, angle: number): void {
+    this.pivotGroup.rotation.set(axis === 'x' ? angle : 0, axis === 'y' ? angle : 0, axis === 'z' ? angle : 0);
+  }
+
+  private attachSlab(move: CubeMove, before: CubeState): void {
+    const index = getAxisIndex(move.axis);
+    for (const cubie of before.cubies) {
+      if (!move.layers.includes(cubie.pos[index])) continue;
+      const group = this.cubieGroups.get(cubie.id);
+      if (group) this.pivotGroup.add(group);
+    }
+  }
+
+  /** Only the selected pieces leave the cube root. No session writes here. */
+  public previewTurn(move: CubeMove, radians: number): void {
+    if (!this.liveTurn) {
+      this.clearActiveHighlightGeometry();
+      this.attachSlab(move, this.lastCubeState);
+      this.liveTurn = { axis: move.axis, angle: 0 };
+    }
+    this.liveTurn.angle = move.turns * radians;
+    this.setPivotAngle(this.liveTurn.axis, this.liveTurn.angle);
+    this.requestSingleRender();
+  }
+
+  public zeroTurnPreview(): void {
+    if (!this.liveTurn) return;
+    this.liveTurn.angle = 0;
+    this.setPivotAngle(this.liveTurn.axis, 0);
+    this.requestSingleRender();
+  }
+
+  /** Continue from the hand's last angle. Omitting the result returns to zero. */
+  public finishTurn(result?: { move: CubeMove; state: CubeState }): void {
+    const live = this.liveTurn;
+    if (!live) return;
+    this.liveTurn = null;
+    const target = result ? result.move.turns * QUARTER_ANGLE : 0;
+    const remaining = Math.abs(target - live.angle);
+    if (result) this.lastCubeState = result.state;
+    if (this.options.reducedMotion || remaining < 0.001) {
+      this.applyCubieTransformsOnly(this.lastCubeState);
+      this.requestSingleRender();
+      return;
+    }
+    this.activeTask = {
+      kind: 'settle', axis: live.axis, start: live.angle, target,
+      stateAfter: this.lastCubeState, elapsedMs: 0,
+      durationMs: Math.max(75, this.options.speedMs * Math.sqrt(remaining / QUARTER_ANGLE)),
+    };
+    this.ensureLoopRunning();
   }
 
   public enqueueMove(
@@ -686,7 +680,7 @@ export class CubeScene {
 
   public setPreviewHighlight(screenMove: ScreenMove | null): void {
     this.previewMove = screenMove;
-    if (this.activeTask) return; // Don't clobber active move highlight
+    if (this.activeTask || this.liveTurn) return; // Don't clobber active move highlight
     if (screenMove) {
       this.showHighlightForMove(screenMove, 0.85);
     } else {
@@ -726,9 +720,9 @@ export class CubeScene {
     return this.renderer.domElement;
   }
 
-  public raycastCubeSurface(clientX: number, clientY: number): CubeSurfaceHit | null {
+  private setPointerRay(clientX: number, clientY: number): boolean {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) return false;
 
     _ndc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -736,18 +730,28 @@ export class CubeScene {
     );
 
     _raycaster.setFromCamera(_ndc, this.camera);
+    return true;
+  }
+
+  public raycastCubeSurface(clientX: number, clientY: number, precise = false): CubeSurfaceHit | null {
+    if (!this.setPointerRay(clientX, clientY)) return null;
     const hits = _raycaster.intersectObject(this.hitBoxMesh, false);
     const hit = hits[0];
     if (!hit || !hit.face) return null;
 
-    const n = hit.face.normal;
+    // Prefer the actual colored surface. On a seam use the closest cell on
+    // the visible proxy face, never a piece glimpsed through the opening.
+    const candidate = precise ? _raycaster.intersectObjects(this.pickFaces, false)[0] : null;
+    const cap = candidate && candidate.distance - hit.distance < 0.2 ? candidate : null;
+    const n = cap ? _projB.copy(_zAxis).transformDirection(cap.object.matrixWorld) : hit.face.normal;
     const faceNormal: IntVec3 = [
       (Math.abs(n.x) > 0.5 ? (n.x > 0 ? 1 : -1) : 0) as IntCoord,
       (Math.abs(n.y) > 0.5 ? (n.y > 0 ? 1 : -1) : 0) as IntCoord,
       (Math.abs(n.z) > 0.5 ? (n.z > 0 ? 1 : -1) : 0) as IntCoord,
     ];
-    const pt = hit.point;
-    const screenCoord = hitPointToScreenCoord([pt.x, pt.y, pt.z], faceNormal, HIT_BOX_HALF);
+    const pt = cap?.point ?? hit.point;
+    const center = cap ? cap.object.parent!.getWorldPosition(_projA) : pt;
+    const screenCoord = hitPointToScreenCoord([center.x, center.y, center.z], faceNormal, HIT_BOX_HALF);
 
     return {
       faceNormal,
@@ -779,12 +783,30 @@ export class CubeScene {
     };
   }
 
-  public projectFaceCenter2D(faceNormal: IntVec3): Vec2 {
-    return this.projectWorldPointToClient(
-      faceNormal[0] * HIT_BOX_HALF,
-      faceNormal[1] * HIT_BOX_HALF,
-      faceNormal[2] * HIT_BOX_HALF,
-    );
+  public layerTrack(hit: CubeSurfaceHit, intent: Parameters<typeof buildLayerTrack>[0]) {
+    const axis = intent.move.axis;
+    _axisVec.set(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const pixelsPerUnit = rect.height / (2 * Math.tan(this.camera.fov * Math.PI / 360) * this.camera.position.length());
+    return buildLayerTrack(intent, angle => {
+      _projA.set(...hit.hitPoint).applyAxisAngle(_axisVec, angle).project(this.camera);
+      return { x: _projA.x * rect.width / 2, y: -_projA.y * rect.height / 2 };
+    }, pixelsPerUnit);
+  }
+
+  /** Deproject the pointer onto the face plane before measuring the sweep. */
+  public faceAngle(hit: CubeSurfaceHit, x: number, y: number): number | null {
+    if (!this.setPointerRay(x, y)) return null;
+    const normal = _axisVec.set(...hit.faceNormal);
+    const depth = _projA.set(...hit.hitPoint).dot(normal);
+    const plane = _facePlane.set(normal, -depth);
+    const point = _raycaster.ray.intersectPlane(plane, _projB);
+    if (!point || Math.abs(_raycaster.ray.direction.dot(normal)) < 0.025) return null;
+    point.addScaledVector(normal, -depth);
+    if (point.lengthSq() < 0.035) return null;
+    if (normal.x) return -normal.x * Math.atan2(point.z, point.y);
+    if (normal.y) return -normal.y * Math.atan2(point.x, point.z);
+    return -normal.z * Math.atan2(point.y, point.x);
   }
 
   public setHoverStickerHighlight(hit: CubeSurfaceHit | null): void {
@@ -806,7 +828,7 @@ export class CubeScene {
 
     const [nx, ny, nz] = hit.faceNormal;
     const [cx, cy, cz] = hit.screenCoord;
-    const surfaceOffset = CUBIE_SIZE / 2 + STICKER_DEPTH + 0.02;
+    const surfaceOffset = 0.508;
 
     this.hoverRoot.position.set(
       cx * CUBIE_STEP + nx * surfaceOffset,
@@ -833,7 +855,7 @@ export class CubeScene {
       return;
     }
 
-    if (this.activeTask || this.queue.length > 0) return;
+    if ((this.activeTask && this.activeTask.kind !== 'settle') || this.queue.length > 0) return;
 
     this.isShiftViewPreviewing = true;
     intMat3ToQuaternion(this.currentViewRot, _baseQuat);
@@ -921,11 +943,6 @@ export class CubeScene {
       // Ensure cubies sit at exact stateBefore before pivoting
       this.applyCubieTransformsOnly(next.stateBefore);
 
-      const axisIdx = getAxisIndex(next.move.axis);
-      const cubieIds = next.stateBefore.cubies
-        .filter((c) => next.move.layers.includes(c.pos[axisIdx]))
-        .map((c) => c.id);
-
       const leadInMs = this.queue.length === 0 ? 32 : 10;
       const turnMs = Math.max(65, this.options.speedMs * catchup);
 
@@ -940,7 +957,7 @@ export class CubeScene {
         elapsedMs: 0,
         leadInMs,
         turnMs,
-        cubieIds,
+        stateBefore: next.stateBefore,
         attached: false,
       };
     } else {
@@ -989,7 +1006,15 @@ export class CubeScene {
       const task = this.activeTask;
       task.elapsedMs += dtMs;
 
-      if (task.kind === 'move') {
+      if (task.kind === 'settle') {
+        const t = Math.min(1, task.elapsedMs / task.durationMs);
+        this.setPivotAngle(task.axis, settleAngle(task.start, task.target, t));
+        if (t >= 1) {
+          this.applyCubieTransformsOnly(task.stateAfter);
+          this.activeTask = null;
+          if (!this.queue.length && this.previewMove) this.showHighlightForMove(this.previewMove, 0.85);
+        }
+      } else if (task.kind === 'move') {
         if (task.elapsedMs < task.leadInMs) {
           // Pre-turn layer highlight telegraph
           return true;
@@ -997,24 +1022,13 @@ export class CubeScene {
 
         if (!task.attached) {
           this.pivotGroup.rotation.set(0, 0, 0);
-          for (const id of task.cubieIds) {
-            const g = this.cubieGroups.get(id);
-            if (g) {
-              this.cubeRootGroup.remove(g);
-              this.pivotGroup.add(g);
-            }
-          }
+          this.attachSlab(task.move, task.stateBefore);
           task.attached = true;
         }
 
         const rawT = Math.min(1, (task.elapsedMs - task.leadInMs) / task.turnMs);
-        // Smooth cubic ease-out
-        const eased = 1 - Math.pow(1 - rawT, 3);
-        const angle = task.move.turns * (Math.PI / 2) * eased;
-
-        if (task.move.axis === 'x') this.pivotGroup.rotation.set(angle, 0, 0);
-        else if (task.move.axis === 'y') this.pivotGroup.rotation.set(0, angle, 0);
-        else this.pivotGroup.rotation.set(0, 0, angle);
+        const angle = settleAngle(0, task.move.turns * QUARTER_ANGLE, rawT);
+        this.setPivotAngle(task.move.axis, angle);
 
         // Fade out layer highlight smoothly as turn progresses
         if (this.highlightLines) {
@@ -1098,7 +1112,7 @@ export class CubeScene {
   }
 
   private requestSingleRender(): void {
-    if (this.disposed || this.isLoopRunning) return;
+    if (this.disposed || this.isLoopRunning || this.contextLost) return;
     if (this.renderBusy) {
       this.renderDirty = true;
       return;
@@ -1120,7 +1134,7 @@ export class CubeScene {
   }
 
   private ensureLoopRunning(): void {
-    if (this.disposed || this.isLoopRunning) return;
+    if (this.disposed || this.isLoopRunning || this.contextLost) return;
     this.isLoopRunning = true;
     this.lastFrameTime = performance.now();
 
@@ -1149,11 +1163,7 @@ export class CubeScene {
       }
     };
 
-    if (this.isSoftwareGl) {
-      this.frameId = requestAnimationFrame(tick);
-    } else {
-      this.frameId = requestAnimationFrame(tick);
-    }
+    this.frameId = requestAnimationFrame(tick);
   }
 
   private stopLoop(): void {
@@ -1176,12 +1186,10 @@ export class CubeScene {
     for (const d of this.disposables) {
       d.dispose();
     }
+    this.appearance.dispose();
     this.renderer.dispose();
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);
     }
   }
 }
-
-// Keep unused scratch ref cleanly typed
-void _axisVec;

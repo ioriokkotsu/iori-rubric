@@ -37,40 +37,43 @@ Every move in both control modes is strictly relative to the currently visible f
   - `Alt + S → E` / `Alt + S → Q` (front two depth layers CW / CCW)
 - **Unassigned & Safety**: All other pairs and `Shift+grid` combos do nothing. Repeated/invalid second keys cancel pending selection without altering cube state, move count, or timer. Releasing `Alt` before completing a wide sequence cancels it cleanly. OS key repeat is ignored. `Esc` cancels a pending selection before opening the Pause menu.
 
-### Native Mouse Controls (Both Classic & Manual Modes — `src/engine/mouseControls.ts`)
-- **Layer movement (`Left-Drag` on sticker)**: Three.js raycasting against a lightweight screen-space proxy box identifies the clicked face and discrete cubie coordinate; 2×2 affine decomposition onto the face's projected tangent basis resolves the dragged row/column accurately on front, top, and side faces. Short clicks and diagonal ambiguous drags do nothing.
-- **Face rotation (`Right-Drag` around visible face center)**: Continuous unwrapped angular sweep around the projected 2D center of the clicked face rotates that face CW or CCW. Browser context menu is suppressed strictly inside the cube interaction area.
-- **Wide turns (`Alt + Left-Drag` / `Alt + Right-Drag`)**: Outer rows/columns turn two adjacent layers; ambiguous middle-layer wide drags do nothing. `Alt + Right-Drag` rotates the clicked face plus its adjacent inner layer.
-- **Whole-cube view rotation (`Shift + Left-Drag`)**: Takes priority over layer dragging, smoothly rotates the cube during the drag, and snaps to the nearest 90° viewing orientation on release without altering puzzle state, move count, or timer.
-- **Input safety**: `Esc`, focus/visibility loss, `pointercancel`, opening a modal, or releasing `Alt`/`Shift` mid-drag safely cancels the gesture. Starting a mouse gesture cancels any pending Manual Mode two-key sequence, and keyboard shortcuts ignore input while a drag is active.
+### Mouse and touch in both modes
+
+- `src/renderer/pointerControls.ts` gives one gesture ownership of the captured pointers. A left drag or a single finger turns a layer. Right drag measures a continuous sweep in the picked face plane. Physical Alt or the on-screen Wide control adds the adjacent middle layer. A wide middle drag has no defined side and is ignored.
+- `src/engine/mouseControls.ts` resolves projected tangents after a small intent threshold. The chosen axis and layer stay fixed through reversals. The renderer samples the projected arc of the grabbed point once at lock. A monotone continuation handles motion past the silhouette. The current absolute angle selects 0° below 45° or one legal 90° turn at and above 45°.
+- Shift and left drag or a two-finger centroid drag preview a whole-cube rotation. Adding a second finger returns the layer to zero and transfers control to viewing. Releasing either finger consumes the gesture. A view change is always separate from a puzzle move.
+- Escape, blur, hidden document, lost capture, pointer cancellation, resize and releasing a required modifier cancel the grab. Starting a gesture clears Manual selection. Input outside the canvas keeps its usual behavior. Wide stays reachable even with the guide collapsed.
 
 ### Shared View & Utility
-- **Whole-cube view**: `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown` (and `Shift + Left-Drag`) rotate the viewing orientation 90° without modifying puzzle state, move counts, timer, or solved detection (and clear any pending Manual selection).
-- **Utility**: `Ctrl+Z` (undo), `Ctrl+Y` (redo), `Space` (new scramble, confirming before replacing an active solve), `Esc` (cancel active mouse drag or pending Manual selection, close active modal, or open/close Pause menu).
+- **Whole-cube view**: `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown` (and `Shift + Left-Drag` or two-finger drag) rotate the viewing orientation 90° without modifying puzzle state, move counts, timer, or solved detection (and clear any pending Manual selection).
+- **Utility**: `Ctrl+Z` (undo), `Ctrl+Y` (redo), `Space` (new scramble, confirming before replacing an active solve), `Esc` (cancel active drag or pending Manual selection, close active modal, or open/close Pause menu).
 
 ---
 
 ## State Architecture
 
 1. **Single Authoritative Discrete Cube Engine (`src/engine/`)**:
-   - **No floating-point puzzle state & no duplicate engine**: Classic Mode, Manual Mode, and Native Mouse Controls all project onto the exact same 26-cubie integer grid (`pos ∈ {-1, 0, 1}^3`, `rot ∈ SO(3, Z)`) and `viewRot` projection math.
-   - **Viewing Orientation (`viewRot: IntMat3`)**: Stored independently of `CubeState`. Arrow keys and Shift-drag view snaps left-multiply `viewRot` by exact screen-space 90° matrices generating all 24 proper orientations.
+   - **No floating-point puzzle state & no duplicate engine**: Classic Mode, Manual Mode, and direct manipulation all project onto the exact same 26-cubie integer grid (`pos ∈ {-1, 0, 1}^3`, `rot ∈ SO(3, Z)`) and `viewRot` projection math.
+   - **Viewing Orientation (`viewRot: IntMat3`)**: Stored independently of `CubeState`. Arrow keys, Shift-drag and two-finger view snaps left-multiply `viewRot` by exact screen-space 90° matrices generating all 24 proper orientations.
    - **Solved Detection**: Orientation-invariant check confirming all 6 exterior faces each have 9 matching sticker colors.
 2. **Game Session, Timer & Versioned Persistence (`src/engine/gameSession.ts`)**:
-   - Pure state transitions for Practice Mode, Timed Mode, move counting (1 move per completed single or wide turn—whether from Classic keys, Manual two-key sequences, or mouse drags), timer start strictly on the first completed turn, timer pause/resume via Pause modal, `assisted` marking when undo/redo is used in Timed Mode, and separate `recordsByMode` (`classic` & `manual`).
+   - Pure state transitions for Practice Mode, Timed Mode, move counting (1 move per completed single or wide turn—whether from Classic keys, Manual two-key sequences, or mouse and touch turns), timer start strictly on the first completed turn, timer pause/resume via Pause modal, `assisted` marking when undo/redo is used in Timed Mode, and separate `recordsByMode` (`classic` & `manual`).
    - Switching control mode during an active Timed solve requires confirmation and starts a fresh timed scramble so records are never mixed; switching in Practice Mode preserves cube state and undo/redo history.
-   - Storage schema upgraded cleanly from `iorirubric_state_v1` to `iorirubric_state_v2`, automatically migrating legacy Classic personal bests without data loss.
+   - The storage key remains `iorirubric_state_v1`. The version 2 payload retains Practice cube, view, counters, history, mode settings, tutorial flag and separate records. Legacy version 1 results migrate to Classic. Missing or unknown `settings.cubeStyle` values select the original. Active Timed solves are not resumed after reload.
 3. **3D Renderer (`src/renderer/CubeScene.ts`)**:
    - Decoupled imperative Three.js scene mounted once inside `<div ref={canvasHostRef} />`.
-   - Shared `RoundedBoxGeometry` cubies and beveled `ExtrudeGeometry` stickers (`MeshPhysicalMaterial` + `RoomEnvironment`), soft radial contact shadow, lightweight single-box raycasting proxy (`hitBoxMesh`), reusable sticker hover highlight (`hoverRoot`), layer-preview highlight (`setPreviewHighlight`), live Shift-drag quaternion preview (`setShiftViewDragPreview`), and Manual Mode front-face starting-tile highlight (`setSelectedPositionHighlight`) with zero per-frame allocations.
-   - FIFO visual animation queue snapping every cubie to exact integer transforms upon completion, with on-demand idle rendering and software-WebGL pacing.
+   - A broad box hit plus a precise colored-cap raycast at pointer-down supplies the screen-space face and cubie. Narrow seams fall back to the visible box cell. A single pivot animates only the selected groups. Release uses the live angle as its start. Only a committed release calls the player move pipeline, exactly once. The visual queue finishes at exact engine transforms. A fresh grab catches up to the authoritative cube and view.
+   - The renderer sleeps when idle. Hardware rendering uses studio environment lighting and physical materials. Software WebGL uses simpler lighting and Phong highlights, a capped pixel ratio, no shadow maps and paced frames.
+4. **Cube Collection**
+   - `src/engine/cubeStyles.ts` defines six validated choices. `src/renderer/cubeAppearance.ts` shares one set of materials and center, edge and corner geometries per appearance. The original retains its beveled stickers. The other five use generated shell profiles, colored inner walls and procedural details.
+   - `src/components/CubeCollection.tsx` holds a draft selection and a preview angle. The live scene previews the current puzzle without changing the session or running a second renderer. Style changes reuse the 26 groups and dispose of previous resources. Apply changes only the style setting. Cancel restores the prior appearance and exact pose. Entering from Pause preserves the existing pause/resume flow.
 
 ---
 
 ## Known Limitations
 
 - **Windows OS / Browser `Alt` & `Alt+Shift` Interception**: Depending on Windows regional settings and browser version, pressing `Alt` may focus the browser menu bar and `Alt+Shift` may trigger Windows keyboard-layout switching before the page receives the keydown event. Physical Windows OS interception cannot be simulated directly from a Linux container; the app calls `preventDefault()` on handled combos, cancels incomplete wide sequences/drags on `Alt` release, and supplies equivalent on-screen `Alt`/`Shift` pointer buttons plus direct `Run` buttons in the Controls Reference modal.
-- **Touchscreen Canvas Dragging**: On touchscreens, puzzle input remains routed through the dedicated on-screen 3×3 control guide and view compass (`pointerType === 'touch'` is excluded from 3D canvas mouse dragging) so touch tapping and scrolling never conflict.
+- **Device coverage** depends on the testing environment. `tests/browser.cjs` uses Chromium and emulated touch. Real mobile browsers and integrated graphics require separate hardware checks.
 - **Local-Only Records**: Control mode preference, settings, separate Classic/Manual personal bests, and Practice progress live in `localStorage` per browser/device (no cloud sync).
 
 ---

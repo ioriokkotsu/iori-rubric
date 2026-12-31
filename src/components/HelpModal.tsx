@@ -125,6 +125,9 @@ const MANUAL_SECTIONS: Array<{ title: string; rows: ManualShortcutRow[] }> = [
 ];
 
 const MOUSE_ROWS: Array<{ keys: string; action: string }> = [
+  { keys: 'One finger', action: 'Drag a layer. Release at 45° or beyond to turn, or drag back to cancel.' },
+  { keys: 'Two fingers', action: 'Drag together to change the view. Any pending layer turn is cancelled.' },
+  { keys: 'Wide', action: 'Tap Wide, then drag an outer layer to turn two layers together.' },
   { keys: 'Left-Drag Sticker', action: 'Turn that row or column 90° (front, top, or side faces)' },
   { keys: 'Right-Drag Face', action: 'Rotate visible face CW / CCW around its center' },
   { keys: 'Alt + Left-Drag', action: 'Wide two-layer outer turn (middle layer ignored)' },
@@ -313,7 +316,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
           data-testid="help-mouse-section"
         >
           <h3 className="text-xs font-semibold text-[#cfd7e6] mb-2.5">
-            Direct 3D Mouse Controls (Available in Classic &amp; Manual Mode)
+            Mouse and touch · Classic and Manual
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
             {MOUSE_ROWS.map((row) => (
@@ -344,7 +347,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                 In Manual Mode, hold <span className="font-mono text-[#eef1f6]">Alt</span> through both keys for wide two-layer turns—releasing{' '}
                 <span className="font-mono text-[#eef1f6]">Alt</span> early safely cancels the sequence rather than running a single-layer turn.
                 If Windows intercepts <span className="font-mono text-[#eef1f6]">Alt</span> for browser menu focus, use the on-screen{' '}
-                <span className="font-mono text-[#f59e0b]">Alt</span> button in the control guide or the direct{' '}
+                <span className="font-mono text-[#f59e0b]">Wide</span> button in the control guide or the direct{' '}
                 <span className="text-[#f59e0b]">Run</span> buttons above. Unspecified key pairs do nothing.
               </p>
             ) : (
@@ -352,7 +355,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                 On Windows, the browser or OS may intercept <span className="font-mono text-[#eef1f6]">Alt</span> (menu focus) or{' '}
                 <span className="font-mono text-[#eef1f6]">Alt+Shift</span> (keyboard layout switch) before the page receives the key.
                 IoriRubric preserves the exact approved shortcuts and provides equivalent on-screen{' '}
-                <span className="font-mono text-[#f59e0b]">Alt</span> and <span className="font-mono text-[#60a5fa]">Shift</span>{' '}
+                <span className="font-mono text-[#f59e0b]">Wide</span> and <span className="font-mono text-[#60a5fa]">Shift</span>{' '}
                 buttons in the control guide (plus the direct <span className="text-[#f59e0b]">Run</span> buttons above).
                 Unassigned combos (like Alt+A/D/W/X) intentionally do nothing.
               </p>

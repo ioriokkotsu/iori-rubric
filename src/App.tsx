@@ -37,6 +37,7 @@ import {
   resetToSolved,
   resumeSessionTimer,
   saveSessionToStorage,
+  selectCubeStyle,
   startNewScramble,
   switchControlMode,
   switchGameMode,
@@ -44,17 +45,9 @@ import {
 } from './engine/gameSession';
 import { soundFx } from './engine/audio';
 import { CubeScene } from './renderer/CubeScene';
-import {
-  CubeSurfaceHit,
-  FACE_ROTATE_THRESHOLDS,
-  FaceTangentProjection,
-  Vec2,
-  buildViewTurnsFromSnap,
-  resolveMouseFaceRotation,
-  resolveMouseLayerDrag,
-  resolveShiftViewDrag,
-  wrapAngleDelta,
-} from './engine/mouseControls';
+import { bindPointerControls, PointerControls } from './renderer/pointerControls';
+import { CubeStyleId } from './engine/cubeStyles';
+import { CubeCollection } from './components/CubeCollection';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopHud } from './components/TopHud';
 import { KeyboardGuide } from './components/KeyboardGuide';
@@ -64,10 +57,10 @@ import { SettingsModal } from './components/SettingsModal';
 import { PauseModal } from './components/PauseModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { SolvedModal } from './components/SolvedModal';
-import { DragIndicator, DragIndicatorState } from './components/DragIndicator';
+import { DragIndicator, DragIndicatorHandle } from './components/DragIndicator';
 
 type ScreenPhase = 'title' | 'playing';
-type ActiveModal = 'none' | 'help' | 'settings' | 'pause' | 'solved';
+type ActiveModal = 'none' | 'help' | 'settings' | 'collection' | 'pause' | 'solved';
 
 interface PendingConfirm {
   title: string;
@@ -75,44 +68,6 @@ interface PendingConfirm {
   confirmLabel: string;
   action: () => void;
 }
-
-type ActiveMouseDrag =
-  | {
-      kind: 'layer';
-      pointerId: number;
-      startX: number;
-      startY: number;
-      hit: CubeSurfaceHit;
-      tangents: FaceTangentProjection;
-      wide: boolean;
-      resolvedMove: ScreenMove | null;
-      canCommit: boolean;
-    }
-  | {
-      kind: 'face';
-      pointerId: number;
-      startX: number;
-      startY: number;
-      hit: CubeSurfaceHit;
-      center2D: Vec2;
-      wide: boolean;
-      lastX: number;
-      lastY: number;
-      lastAngle: number | null;
-      accumAngle: number;
-      arcTravelPx: number;
-      resolvedMove: ScreenMove | null;
-      canCommit: boolean;
-    }
-  | {
-      kind: 'view';
-      pointerId: number;
-      startX: number;
-      startY: number;
-      lockedAxis: 'horizontal' | 'vertical' | null;
-      snapDirection: ViewDirection | null;
-      snapSteps: 0 | 1 | 2;
-    };
 
 function getInitialPhase(): ScreenPhase {
   if (typeof window === 'undefined') return 'title';
@@ -147,7 +102,7 @@ export default function App() {
   const [manualPending, setManualPending] = useState<ManualPendingSelection | null>(null);
   const [activeKey, setActiveKey] = useState<GridKey | null>(null);
   const [activeViewDir, setActiveViewDir] = useState<ViewDirection | null>(null);
-  const [dragIndicator, setDragIndicator] = useState<DragIndicatorState | null>(null);
+  const indicatorRef = useRef<DragIndicatorHandle>(null);
 
   // Throttled timer display (10Hz only while timer is running)
   const [displayElapsedMs, setDisplayElapsedMs] = useState<number>(session.elapsedMs);
@@ -162,9 +117,7 @@ export default function App() {
   const physicalModsRef = useRef<ModifierState>(physicalMods);
   const touchModsRef = useRef<ModifierState>(touchMods);
   const manualPendingRef = useRef<ManualPendingSelection | null>(manualPending);
-  const activeDragRef = useRef<ActiveMouseDrag | null>(null);
-  const suppressContextMenuRef = useRef<boolean>(false);
-  const lastHoverRaycastAtRef = useRef<number>(0);
+  const pointers = useRef<PointerControls | null>(null);
   const tutorialOpenRef = useRef<boolean>(tutorialOpen);
   const tutorialStepRef = useRef<number>(tutorialStep);
   const activeKeyTimerRef = useRef<number>(0);
@@ -217,7 +170,7 @@ export default function App() {
     const cubeScene = new CubeScene(host, initial.cube, initial.viewRot, {
       speedMs: ROTATION_SPEED_MS[initial.settings.rotationSpeed],
       reducedMotion: initial.settings.reducedMotion,
-    });
+    }, initial.settings.cubeStyle);
     sceneRef.current = cubeScene;
 
     return () => {
@@ -290,36 +243,17 @@ export default function App() {
     [],
   );
 
-  const cancelActiveMouseDrag = useCallback(() => {
-    const drag = activeDragRef.current;
-    if (!drag) return;
-    activeDragRef.current = null;
-    setDragIndicator(null);
-
-    const scene = sceneRef.current;
-    if (scene) {
-      const canvas = scene.getCanvasElement();
-      try {
-        if (canvas.hasPointerCapture(drag.pointerId)) {
-          canvas.releasePointerCapture(drag.pointerId);
-        }
-      } catch {
-        // Ignore if capture already released
-      }
-      canvas.style.cursor = physicalModsRef.current.shift ? 'move' : 'default';
-      scene.setPreviewHighlight(null);
-      scene.setHoverStickerHighlight(null);
-      if (drag.kind === 'view') {
-        scene.setShiftViewDragPreview(null, 0);
-      }
-    }
-  }, []);
+  const cancelDrag = useCallback(() => pointers.current?.cancel(), []);
 
   const openModalSafely = useCallback(
     (modal: Exclude<ActiveModal, 'none'>) => {
-      cancelActiveMouseDrag();
+      cancelDrag();
       clearManualPending();
       sceneRef.current?.setHoverStickerHighlight(null);
+      if (modal === 'collection') {
+        const { cube, viewRot } = sessionRef.current;
+        sceneRef.current?.syncImmediate(cube, viewRot);
+      }
       if (modal === 'pause') {
         const paused = pauseSessionTimer(sessionRef.current, performance.now());
         if (paused !== sessionRef.current) {
@@ -329,7 +263,7 @@ export default function App() {
       }
       setActiveModal(modal);
     },
-    [cancelActiveMouseDrag, clearManualPending],
+    [cancelDrag, clearManualPending],
   );
 
   const closeModalAndResume = useCallback(() => {
@@ -341,8 +275,32 @@ export default function App() {
     }
   }, []);
 
+  const previewStyle = useCallback((id: CubeStyleId, degrees: number) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    scene.setStyle(id);
+    // The preview borrows the live pivot only. It never executes a player move.
+    const topRow = resolveGridKeyMove('E', { shift: false, alt: false })!;
+    scene.previewTurn(projectScreenMoveToCube(topRow, sessionRef.current.viewRot), degrees * Math.PI / 180);
+  }, []);
+
+  const closeCollection = useCallback((choice?: CubeStyleId) => {
+    const current = sessionRef.current;
+    const id = choice ?? current.settings.cubeStyle;
+    sceneRef.current?.setStyle(id);
+    sceneRef.current?.syncImmediate(current.cube, current.viewRot);
+    const next = selectCubeStyle(current, id);
+    if (next !== current) {
+      sessionRef.current = next;
+      setSession(next);
+    }
+    if (phaseRef.current === 'playing' && !choice) setActiveModal('settings');
+    else if (phaseRef.current === 'title') setActiveModal('none');
+    else closeModalAndResume();
+  }, [closeModalAndResume]);
+
   const executeScreenMove = useCallback(
-    (screenMove: ScreenMove, options?: { flashKey?: boolean }) => {
+    (screenMove: ScreenMove, options?: { direct?: boolean }) => {
       const current = sessionRef.current;
       const now = performance.now();
       const cubeMove = projectScreenMoveToCube(screenMove, current.viewRot);
@@ -350,22 +308,24 @@ export default function App() {
 
       sessionRef.current = next;
       setSession(next);
-      if (options?.flashKey !== false) {
+      if (options?.direct) {
+        sceneRef.current?.finishTurn({ move: cubeMove, state: next.cube });
+      } else {
         flashGridKey(screenMove.key);
+        sceneRef.current?.enqueueMove(cubeMove, current.cube, next.cube, screenMove);
       }
-      sceneRef.current?.enqueueMove(cubeMove, current.cube, next.cube, screenMove);
       soundFx.playTurn(screenMove.isWide);
       checkTutorialProgress(screenMove.category);
 
       if (next.lastSolveResult) {
-        cancelActiveMouseDrag();
+        cancelDrag();
         clearManualPending();
         sceneRef.current?.triggerSolvedPulse();
         soundFx.playSolved();
         setActiveModal('solved');
       }
     },
-    [flashGridKey, checkTutorialProgress, cancelActiveMouseDrag, clearManualPending],
+    [flashGridKey, checkTutorialProgress, cancelDrag, clearManualPending],
   );
 
   const handleManualGridKeyPress = useCallback(
@@ -389,11 +349,12 @@ export default function App() {
   );
 
   const executeViewDirection = useCallback(
-    (dir: ViewDirection) => {
+    (dir: ViewDirection, steps: 1 | 2 = 1) => {
       clearManualPending();
       const current = sessionRef.current;
       const viewTurn = resolveViewTurn(dir);
-      const nextView = applyViewTurn(current.viewRot, viewTurn);
+      let nextView = applyViewTurn(current.viewRot, viewTurn);
+      if (steps === 2) nextView = applyViewTurn(nextView, viewTurn);
       const next = applyViewRotationToSession(current, nextView);
 
       sessionRef.current = next;
@@ -639,17 +600,13 @@ export default function App() {
   }, []);
 
   const handleToggleTouchAlt = useCallback(() => {
-    setTouchMods((prev) => {
-      const nextTouchAlt = !prev.alt;
-      const nextEffectiveAlt = physicalModsRef.current.alt || nextTouchAlt;
-      if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
-        const reconciled = handleManualAltChange(manualPendingRef.current, nextEffectiveAlt);
-        if (!reconciled) {
-          clearManualPending();
-        }
-      }
-      return { ...prev, alt: nextTouchAlt };
-    });
+    const next = { ...touchModsRef.current, alt: !touchModsRef.current.alt };
+    const pending = manualPendingRef.current;
+    if (pending && !handleManualAltChange(pending, physicalModsRef.current.alt || next.alt)) {
+      clearManualPending();
+    }
+    touchModsRef.current = next;
+    setTouchMods(next);
   }, [clearManualPending]);
 
   const handleTriggerGridKeyFromUI = useCallback(
@@ -692,13 +649,20 @@ export default function App() {
   // Global keyboard handler supporting both Classic Mode and Manual Mode with full input safety
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeModalRef.current === 'collection') {
+        if (e.key === 'Escape' && !e.repeat) {
+          e.preventDefault();
+          closeCollection();
+        }
+        return;
+      }
       if (isEditableTarget(e.target)) return;
 
       // Track live Shift / Alt held state
       if (e.key === 'Shift' || e.shiftKey) {
         setPhysicalMods((prev) => (prev.shift ? prev : { ...prev, shift: true }));
         const scene = sceneRef.current;
-        if (scene && phaseRef.current === 'playing' && !activeDragRef.current) {
+        if (scene && phaseRef.current === 'playing' && !pointers.current?.active) {
           scene.setHoverStickerHighlight(null);
           scene.getCanvasElement().style.cursor = 'move';
         }
@@ -713,18 +677,12 @@ export default function App() {
         ) {
           clearManualPending();
         }
-        // If Alt is newly pressed mid-non-wide mouse drag, cancel cleanly
-        if (
-          activeDragRef.current &&
-          (activeDragRef.current.kind === 'layer' || activeDragRef.current.kind === 'face') &&
-          !activeDragRef.current.wide
-        ) {
-          cancelActiveMouseDrag();
-        }
       }
+      pointers.current?.modifiers(e.shiftKey, e.altKey);
 
       // Title screen start handshake: Enter or Space enters gameplay
       if (phaseRef.current === 'title') {
+        if (e.target instanceof HTMLButtonElement) return;
         if (e.code === 'Enter' || e.code === 'Space' || e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           handleStartPlay();
@@ -740,6 +698,7 @@ export default function App() {
       // 5. Otherwise -> open Pause menu (and pause Timed timer if running)
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (e.repeat) return;
         if (pendingConfirmRef.current) {
           setPendingConfirm(null);
           return;
@@ -748,8 +707,8 @@ export default function App() {
           closeModalAndResume();
           return;
         }
-        if (activeDragRef.current) {
-          cancelActiveMouseDrag();
+        if (pointers.current?.active) {
+          cancelDrag();
           return;
         }
         if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
@@ -764,7 +723,7 @@ export default function App() {
       if (
         pendingConfirmRef.current ||
         activeModalRef.current !== 'none' ||
-        activeDragRef.current !== null
+        pointers.current?.active
       ) {
         return;
       }
@@ -901,10 +860,7 @@ export default function App() {
         setPhysicalMods((prev) =>
           prev.shift !== nextShift ? { ...prev, shift: nextShift } : prev,
         );
-        // Releasing Shift mid-view drag safely cancels and snaps back
-        if (!nextShift && activeDragRef.current?.kind === 'view') {
-          cancelActiveMouseDrag();
-        } else if (!nextShift && !activeDragRef.current && sceneRef.current) {
+        if (!nextShift && !pointers.current?.active && sceneRef.current) {
           sceneRef.current.getCanvasElement().style.cursor = 'default';
         }
       }
@@ -913,7 +869,7 @@ export default function App() {
         setPhysicalMods((prev) =>
           prev.alt !== nextPhysicalAlt ? { ...prev, alt: nextPhysicalAlt } : prev,
         );
-        const nextEffectiveAlt = nextPhysicalAlt || touchModsRef.current.alt;
+        const nextEffectiveAlt = nextPhysicalAlt || (e.key !== 'Alt' && touchModsRef.current.alt);
         // Critical Manual Mode safety: releasing Alt before finishing a wide sequence cancels it
         if (sessionRef.current.controlMode === 'manual' && manualPendingRef.current) {
           const reconciled = handleManualAltChange(manualPendingRef.current, nextEffectiveAlt);
@@ -921,22 +877,14 @@ export default function App() {
             clearManualPending();
           }
         }
-        // Critical Mouse wide-drag safety: releasing Alt before completing cancels instead of single turn
-        if (
-          activeDragRef.current &&
-          (activeDragRef.current.kind === 'layer' || activeDragRef.current.kind === 'face') &&
-          activeDragRef.current.wide &&
-          !nextEffectiveAlt
-        ) {
-          cancelActiveMouseDrag();
-        }
       }
+      pointers.current?.modifiers(e.shiftKey, e.altKey);
     };
 
     const clearOnFocusLoss = () => {
       setPhysicalMods({ shift: false, alt: false });
-      if (activeDragRef.current) {
-        cancelActiveMouseDrag();
+      if (pointers.current?.active) {
+        cancelDrag();
       }
       if (manualPendingRef.current) {
         clearManualPending();
@@ -961,9 +909,10 @@ export default function App() {
     };
   }, [
     handleStartPlay,
+    closeCollection,
     closeModalAndResume,
     clearManualPending,
-    cancelActiveMouseDrag,
+    cancelDrag,
     openModalSafely,
     handleManualGridKeyPress,
     executeScreenMove,
@@ -973,389 +922,43 @@ export default function App() {
     requestNewScramble,
   ]);
 
-  // Native Three.js mouse controls (left-drag layers, right-drag face rotation, Alt wide, Shift view)
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    const canvas = scene.getCanvasElement();
-
-    const updateIdleCursorAndHover = (clientX: number, clientY: number, shiftHeld: boolean) => {
-      if (
-        phaseRef.current !== 'playing' ||
-        activeModalRef.current !== 'none' ||
-        pendingConfirmRef.current
-      ) {
-        scene.setHoverStickerHighlight(null);
-        canvas.style.cursor = 'default';
-        return;
-      }
-
-      if (shiftHeld) {
-        scene.setHoverStickerHighlight(null);
-        canvas.style.cursor = 'move';
-        return;
-      }
-
-      const hit = scene.raycastCubeSurface(clientX, clientY);
-      scene.setHoverStickerHighlight(hit);
-      canvas.style.cursor = hit ? 'grab' : 'default';
-    };
-
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      if (
-        phaseRef.current !== 'playing' ||
-        activeModalRef.current !== 'none' ||
-        pendingConfirmRef.current
-      ) {
-        return;
-      }
-      if (activeDragRef.current !== null) return;
-
-      // Priority 1: Shift + Left-Click anywhere in 3D viewport -> Whole-cube view drag
-      if (e.button === 0 && e.shiftKey) {
-        e.preventDefault();
-        clearManualPending();
-        scene.setHoverStickerHighlight(null);
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic pointer events without active capture
-        }
-        activeDragRef.current = {
-          kind: 'view',
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          lockedAxis: null,
-          snapDirection: null,
-          snapSteps: 0,
-        };
-        canvas.style.cursor = 'grabbing';
-        setDragIndicator({
-          kind: 'view',
-          x: e.clientX,
-          y: e.clientY,
-          snapDirection: null,
-          snapSteps: 0,
-        });
-        return;
-      }
-
-      // Priority 2: Left-Click on a sticker -> Row/Column layer drag (Alt for wide)
-      if (e.button === 0 && !e.shiftKey) {
-        const hit = scene.raycastCubeSurface(e.clientX, e.clientY);
-        if (!hit) return;
-        e.preventDefault();
-        clearManualPending();
-        scene.setHoverStickerHighlight(null);
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic events
-        }
-        const tangents = scene.projectFaceTangents(hit);
-        const wide = e.altKey || touchModsRef.current.alt;
-        activeDragRef.current = {
-          kind: 'layer',
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          hit,
-          tangents,
-          wide,
-          resolvedMove: null,
-          canCommit: false,
-        };
-        canvas.style.cursor = 'grabbing';
-        return;
-      }
-
-      // Priority 3: Right-Click on a cube face -> Angular face rotation (Alt for front two layers)
-      if (e.button === 2 && !e.shiftKey) {
-        const hit = scene.raycastCubeSurface(e.clientX, e.clientY);
-        if (!hit) return;
-        e.preventDefault();
-        suppressContextMenuRef.current = true;
-        clearManualPending();
-        scene.setHoverStickerHighlight(null);
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic events
-        }
-        const center2D = scene.projectFaceCenter2D(hit.faceNormal);
-        const r = Math.hypot(e.clientX - center2D.x, e.clientY - center2D.y);
-        const initialAngle =
-          r >= FACE_ROTATE_THRESHOLDS.minRadiusPx
-            ? Math.atan2(e.clientY - center2D.y, e.clientX - center2D.x)
-            : null;
-        const wide = e.altKey || touchModsRef.current.alt;
-        activeDragRef.current = {
-          kind: 'face',
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          hit,
-          center2D,
-          wide,
-          lastX: e.clientX,
-          lastY: e.clientY,
-          lastAngle: initialAngle,
-          accumAngle: 0,
-          arcTravelPx: 0,
-          resolvedMove: null,
-          canCommit: false,
-        };
-        canvas.style.cursor = 'grabbing';
-      }
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      const drag = activeDragRef.current;
-
-      if (!drag) {
-        const now = performance.now();
-        if (now - lastHoverRaycastAtRef.current < 28) return;
-        lastHoverRaycastAtRef.current = now;
-        updateIdleCursorAndHover(e.clientX, e.clientY, e.shiftKey || physicalModsRef.current.shift);
-        return;
-      }
-
-      if (drag.pointerId !== e.pointerId) return;
-
-      if (drag.kind === 'view') {
-        if (!e.shiftKey) {
-          cancelActiveMouseDrag();
-          return;
-        }
-        const preview = resolveShiftViewDrag(
-          { x: e.clientX - drag.startX, y: e.clientY - drag.startY },
-          drag.lockedAxis,
-        );
-        drag.lockedAxis = preview.lockedAxis;
-        drag.snapDirection = preview.snapDirection;
-        drag.snapSteps = preview.snapSteps;
-        if (preview.axis) {
-          scene.setShiftViewDragPreview(preview.axis, preview.angleRad);
-        }
-        setDragIndicator({
-          kind: 'view',
-          x: e.clientX,
-          y: e.clientY,
-          snapDirection: preview.snapDirection,
-          snapSteps: preview.snapSteps,
-        });
-        return;
-      }
-
-      // Enforce Alt consistency during layer & face drags
-      const effectiveAlt = e.altKey || touchModsRef.current.alt;
-      if (drag.wide !== effectiveAlt) {
-        cancelActiveMouseDrag();
-        return;
-      }
-
-      if (drag.kind === 'layer') {
-        const res = resolveMouseLayerDrag(
-          drag.hit.faceNormal,
-          drag.hit.screenCoord,
-          drag.tangents,
-          { x: e.clientX - drag.startX, y: e.clientY - drag.startY },
-          drag.wide,
-        );
-
-        if (res.status === 'ready') {
-          drag.resolvedMove = res.move;
-          drag.canCommit = res.canCommit;
-          scene.setPreviewHighlight(res.move);
-          setDragIndicator({
-            kind: 'layer',
-            x: e.clientX,
-            y: e.clientY,
-            arrowDir2D: res.arrowDir2D,
-            label: res.move.label,
-            isWide: res.move.isWide,
-            canCommit: res.canCommit,
-          });
-        } else if (res.status === 'ambiguous-wide-middle') {
-          drag.resolvedMove = null;
-          drag.canCommit = false;
-          scene.setPreviewHighlight(null);
-          setDragIndicator({
-            kind: 'invalid',
-            x: e.clientX,
-            y: e.clientY,
-            message: 'Middle layer · Wide disabled',
-          });
-        } else {
-          drag.resolvedMove = null;
-          drag.canCommit = false;
-          scene.setPreviewHighlight(null);
-          setDragIndicator(null);
-        }
-        return;
-      }
-
-      if (drag.kind === 'face') {
-        const stepPx = Math.hypot(e.clientX - drag.lastX, e.clientY - drag.lastY);
-        drag.lastX = e.clientX;
-        drag.lastY = e.clientY;
-        const r = Math.hypot(e.clientX - drag.center2D.x, e.clientY - drag.center2D.y);
-        if (r >= FACE_ROTATE_THRESHOLDS.minRadiusPx) {
-          const currAngle = Math.atan2(e.clientY - drag.center2D.y, e.clientX - drag.center2D.x);
-          if (drag.lastAngle !== null) {
-            drag.accumAngle += wrapAngleDelta(currAngle - drag.lastAngle);
-            drag.arcTravelPx += stepPx;
-          }
-          drag.lastAngle = currAngle;
-        }
-
-        const res = resolveMouseFaceRotation(
-          drag.hit.faceNormal,
-          drag.accumAngle,
-          drag.arcTravelPx,
-          drag.wide,
-        );
-
-        if (res.status === 'ready') {
-          drag.resolvedMove = res.move;
-          drag.canCommit = res.canCommit;
-          scene.setPreviewHighlight(res.move);
-          setDragIndicator({
-            kind: 'face',
-            x: e.clientX,
-            y: e.clientY,
-            clockwise: res.clockwiseOnScreen,
-            label: res.move.label,
-            isWide: res.move.isWide,
-            canCommit: res.canCommit,
-          });
-        } else {
-          drag.resolvedMove = null;
-          drag.canCommit = false;
-          scene.setPreviewHighlight(null);
-          setDragIndicator(null);
-        }
-      }
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      const drag = activeDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-
-      activeDragRef.current = null;
-      setDragIndicator(null);
-      try {
-        if (canvas.hasPointerCapture(drag.pointerId)) {
-          canvas.releasePointerCapture(drag.pointerId);
-        }
-      } catch {
-        // Ignore
-      }
-      scene.setPreviewHighlight(null);
-
-      if (drag.kind === 'layer' || drag.kind === 'face') {
-        const effectiveAlt = e.altKey || touchModsRef.current.alt;
-        if (drag.wide === effectiveAlt && drag.canCommit && drag.resolvedMove) {
-          executeScreenMove(drag.resolvedMove, { flashKey: false });
-        }
-        if (drag.kind === 'face') {
-          window.setTimeout(() => {
-            suppressContextMenuRef.current = false;
-          }, 0);
-        }
-      } else if (drag.kind === 'view') {
-        const viewTurns = e.shiftKey
-          ? buildViewTurnsFromSnap(drag.snapDirection, drag.snapSteps)
-          : [];
-        if (viewTurns.length > 0) {
-          scene.clearShiftViewDragFlag();
-          let nextView = sessionRef.current.viewRot;
-          for (const vt of viewTurns) {
-            nextView = applyViewTurn(nextView, vt);
-          }
-          const next = applyViewRotationToSession(sessionRef.current, nextView);
-          sessionRef.current = next;
-          setSession(next);
-          if (drag.snapDirection) {
-            flashViewDir(drag.snapDirection);
-          }
-          scene.enqueueViewTurn(nextView);
-          soundFx.playViewRotate();
-          checkTutorialProgress('view');
-        } else {
-          scene.setShiftViewDragPreview(null, 0);
-        }
-      }
-
-      updateIdleCursorAndHover(e.clientX, e.clientY, e.shiftKey || physicalModsRef.current.shift);
-    };
-
-    const onPointerCancel = (e: PointerEvent) => {
-      if (activeDragRef.current?.pointerId === e.pointerId) {
-        cancelActiveMouseDrag();
-      }
-    };
-
-    const onPointerLeave = () => {
-      if (!activeDragRef.current) {
-        scene.setHoverStickerHighlight(null);
-        canvas.style.cursor = 'default';
-      }
-    };
-
-    const onContextMenu = (e: MouseEvent) => {
-      // Suppress browser context menu strictly inside the cube interaction area (or right-drag finish)
-      if (
-        suppressContextMenuRef.current ||
-        activeDragRef.current?.kind === 'face' ||
-        (phaseRef.current === 'playing' &&
-          activeModalRef.current === 'none' &&
-          scene.raycastCubeSurface(e.clientX, e.clientY) !== null)
-      ) {
-        e.preventDefault();
-        suppressContextMenuRef.current = false;
-      }
-    };
-
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', onPointerCancel);
-    canvas.addEventListener('pointerleave', onPointerLeave);
-    canvas.addEventListener('contextmenu', onContextMenu);
-
+    const controls = bindPointerControls(scene, {
+      session: () => sessionRef.current,
+      enabled: () => phaseRef.current === 'playing' && activeModalRef.current === 'none' && !pendingConfirmRef.current,
+      wide: () => touchModsRef.current.alt,
+      clearSelection: clearManualPending,
+      indicate: state => indicatorRef.current?.update(state),
+      turn: move => executeScreenMove(move, { direct: true }),
+      view: executeViewDirection,
+    });
+    pointers.current = controls;
     return () => {
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointercancel', onPointerCancel);
-      canvas.removeEventListener('pointerleave', onPointerLeave);
-      canvas.removeEventListener('contextmenu', onContextMenu);
+      controls.dispose();
+      pointers.current = null;
     };
-  }, [
-    clearManualPending,
-    cancelActiveMouseDrag,
-    executeScreenMove,
-    flashViewDir,
-    checkTutorialProgress,
-  ]);
+  }, [clearManualPending, executeScreenMove, executeViewDirection]);
 
   const cubeIsSolved = isCubeSolved(session.cube);
 
   return (
-    <main className="relative w-full h-full overflow-hidden bg-[#0d0f14] select-none">
+    <main className="game-board relative w-full h-full overflow-hidden bg-[#0d0f14] select-none"
+      data-phase={activeModal === 'collection' ? 'collection' : phase} data-guide={session.settings.showControlGuide}>
       {/* Isolated WebGL canvas mount — never re-renders with HUD state */}
       <div
         ref={canvasHostRef}
-        className="fixed inset-0 z-0 w-full h-full"
+        className="cube-stage min-h-0 min-w-0"
         aria-label="Interactive 3D 3 by 3 by 3 cube viewport"
       />
 
-      {phase === 'title' ? (
+      {activeModal === 'collection' ? (
+        <CubeCollection current={session.settings.cubeStyle} onPreview={previewStyle} onClose={closeCollection} />
+      ) : phase === 'title' ? (
         <TitleOverlay
+          cubeStyle={session.settings.cubeStyle}
+          onOpenCollection={() => openModalSafely('collection')}
           controlMode={session.controlMode}
           onSelectControlMode={requestSwitchControlMode}
           onStartPlay={handleStartPlay}
@@ -1428,7 +1031,7 @@ export default function App() {
         </>
       )}
 
-      <DragIndicator indicator={dragIndicator} />
+      <DragIndicator ref={indicatorRef} />
 
       {/* Modals */}
       {activeModal === 'pause' && (
@@ -1460,6 +1063,7 @@ export default function App() {
 
       {activeModal === 'settings' && (
         <SettingsModal
+          onOpenCollection={() => openModalSafely('collection')}
           controlMode={session.controlMode}
           settings={session.settings}
           recordsByMode={session.recordsByMode}

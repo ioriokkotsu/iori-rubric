@@ -345,6 +345,7 @@ test('localStorage persistence preserves settings, personal bests, and practice 
   session = {
     ...session,
     settings: {
+      cubeStyle: 'original',
       rotationSpeed: 'fast',
       reducedMotion: true,
       showControlGuide: false,

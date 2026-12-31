@@ -1,3 +1,4 @@
+import { CollectionButton } from './CubeCollection';
 import React from 'react';
 import { X, Trash2 } from 'lucide-react';
 import {
@@ -10,6 +11,7 @@ import {
 import { ControlMode } from '../engine/manualControls';
 
 interface SettingsModalProps {
+  onOpenCollection: () => void;
   controlMode: ControlMode;
   settings: GameSettings;
   recordsByMode: RecordsByControlMode;
@@ -36,6 +38,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   controlMode,
   settings,
   recordsByMode,
+  onOpenCollection,
   onSelectControlMode,
   onChangeSettings,
   onClearRecordsForMode,
@@ -111,6 +114,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 : 'Single-key QWE/ASD/ZXC turns with Shift for vertical columns and Alt for two-layer wide turns.'}
             </p>
           </div>
+
+          <CollectionButton current={settings.cubeStyle} onClick={onOpenCollection} />
 
           {/* Rotation Speed */}
           <div>

@@ -51,6 +51,38 @@ interface KeyboardGuideProps {
   onToggleVisible: () => void;
 }
 
+function WideButton({ pressed, onToggle, compact }: {
+  pressed: boolean;
+  onToggle: () => void;
+  compact?: boolean;
+}) {
+  // Mobile browsers can suppress a synthetic click immediately after a swipe.
+  // Handle touch release directly and ignore its follow-up click, if any.
+  const touch = React.useRef(false);
+  return (
+    <button type="button" aria-pressed={pressed} data-testid="touch-alt-button"
+      title="Hold Alt or tap Wide to turn two adjacent layers"
+      className={compact ? 'wide-toggle rounded-lg px-4 text-xs' :
+        'wide-toggle modifier-button rounded-lg px-2.5 text-xs font-medium flex items-center justify-between'}
+      onPointerDown={event => { touch.current = event.pointerType === 'touch'; }}
+      onPointerUp={event => {
+        if (event.pointerType !== 'touch') return;
+        const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom) {
+          onToggle();
+        }
+      }}
+      onClick={event => {
+        event.currentTarget.blur();
+        if (!touch.current || !event.detail) onToggle();
+      }}
+    >
+      Wide
+      {!compact && <span className="text-[10px] opacity-80">{pressed ? '2 layers' : 'Alt'}</span>}
+    </button>
+  );
+}
+
 function renderMoveDirectionIcon(move: ScreenMove) {
   const wide = move.isWide;
   const colorClass = wide ? 'text-[#f59e0b]' : 'text-[#60a5fa]';
@@ -144,11 +176,12 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
 
   return (
     <section
-      className="fixed bottom-0 left-0 right-0 z-20 pointer-events-none px-2.5 pb-2.5 sm:px-5 sm:pb-4 flex flex-col items-center"
+      className="guide-panel relative z-20 pointer-events-none px-2.5 pb-2.5 sm:px-5 sm:pb-4 flex flex-col items-center"
       aria-label="Cube controls and interactive keyboard guide"
     >
       {/* Compact collapse/expand handle + live Manual instruction chip when needed */}
-      <div className="pointer-events-auto mb-1.5 flex items-center gap-2">
+      <div className="guide-handle pointer-events-auto mb-1.5 flex items-center gap-2">
+        {!visible && <WideButton compact pressed={effectiveModifiers.alt} onToggle={onToggleTouchAlt} />}
         {isManual && (
           <span
             className={`px-2.5 py-1 rounded-md bg-[#161a24]/95 border border-white/10 text-[11px] font-medium ${manualPromptTone}`}
@@ -191,7 +224,7 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
         >
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 sm:gap-5">
             {/* Left column: Modifiers + Session Actions */}
-            <div className="w-full sm:w-[196px] flex flex-col gap-1.5 sm:gap-2 order-2 sm:order-1">
+            <div className="guide-actions w-full sm:w-[196px] flex flex-col gap-1.5 sm:gap-2 order-2 sm:order-1">
               {isManual ? (
                 <div>
                   <div className="hidden sm:flex items-center justify-between mb-1.5">
@@ -205,27 +238,7 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-pressed={effectiveModifiers.alt}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onToggleTouchAlt();
-                      }}
-                      title="Hold Alt through both keys for wide turns, or toggle here for mouse/touch or Windows Alt compatibility"
-                      data-testid="touch-alt-button"
-                      className={`h-8 sm:h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                        effectiveModifiers.alt
-                          ? 'bg-[#422a0d] border-[#f59e0b]/70 text-[#fef3c7]'
-                          : 'bg-[#1a1f2c] border-white/8 text-[#9aa6be] hover:text-white hover:bg-[#222838]'
-                      }`}
-                    >
-                      <span className="font-mono">Alt</span>
-                      <span className="text-[10px] opacity-80">
-                        {touchModifiers.alt ? 'On' : 'Wide'}
-                      </span>
-                    </button>
+                    <WideButton pressed={effectiveModifiers.alt} onToggle={onToggleTouchAlt} />
 
                     <button
                       type="button"
@@ -273,7 +286,7 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
                         onToggleTouchShift();
                       }}
                       title="Hold Shift on keyboard, or click here for touch/mouse column control"
-                      className={`h-8 sm:h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      className={`modifier-button h-8 sm:h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
                         effectiveModifiers.shift
                           ? 'bg-[#1d3557] border-[#60a5fa]/60 text-[#eef5ff]'
                           : 'bg-[#1a1f2c] border-white/8 text-[#9aa6be] hover:text-white hover:bg-[#222838]'
@@ -285,27 +298,7 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-pressed={effectiveModifiers.alt}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onToggleTouchAlt();
-                      }}
-                      title="Hold Alt on keyboard for wide turns, or click here if your OS intercepts Alt"
-                      data-testid="touch-alt-button"
-                      className={`h-8 sm:h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                        effectiveModifiers.alt
-                          ? 'bg-[#422a0d] border-[#f59e0b]/70 text-[#fef3c7]'
-                          : 'bg-[#1a1f2c] border-white/8 text-[#9aa6be] hover:text-white hover:bg-[#222838]'
-                      }`}
-                    >
-                      <span className="font-mono">Alt</span>
-                      <span className="text-[10px] opacity-80">
-                        {touchModifiers.alt ? 'On' : 'Wide'}
-                      </span>
-                    </button>
+                    <WideButton pressed={effectiveModifiers.alt} onToggle={onToggleTouchAlt} />
                   </div>
                 </div>
               )}
@@ -537,7 +530,7 @@ export const KeyboardGuide: React.FC<KeyboardGuideProps> = ({
             </div>
 
             {/* Right column: Whole-Cube View Compass */}
-            <div className="w-full sm:w-[144px] flex sm:flex-col items-center justify-between sm:justify-center gap-2 order-3">
+            <div className="guide-compass w-full sm:w-[144px] flex sm:flex-col items-center justify-between sm:justify-center gap-2 order-3">
               <div className="flex items-center gap-1.5 text-[11px] text-[#8c98b0] shrink-0">
                 <Compass className="w-3.5 h-3.5 text-[#7e8ba4]" aria-hidden="true" />
                 <span className="sm:inline hidden">View (Arrows)</span>

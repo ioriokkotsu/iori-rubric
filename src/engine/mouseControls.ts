@@ -36,21 +36,17 @@ export interface FaceTangentProjection {
 
 export interface MouseDragThresholds {
   readonly previewPx: number;
-  readonly commitPx: number;
   readonly ambiguityRatio: number;
 }
 
 export const LAYER_DRAG_THRESHOLDS: MouseDragThresholds = {
-  previewPx: 14,
-  commitPx: 26,
+  previewPx: 9,
   ambiguityRatio: 1.6,
 };
 
 export const FACE_ROTATE_THRESHOLDS = {
-  minRadiusPx: 14,
   minArcPx: 16,
-  previewRad: 0.16,
-  commitRad: 0.34,
+  previewRad: 0.035,
 } as const;
 
 export const VIEW_DRAG_THRESHOLDS = {
@@ -64,7 +60,6 @@ export type MouseDragResolution =
   | {
       readonly status: 'ready';
       readonly move: ScreenMove;
-      readonly canCommit: boolean;
       /** 2D unit direction vector in CSS pixels for the visual movement arrow. */
       readonly arrowDir2D: Vec2;
     }
@@ -363,9 +358,71 @@ export function resolveMouseLayerDrag(
   return {
     status: 'ready',
     move,
-    canCommit: dist >= thresholds.commitPx,
     arrowDir2D,
   };
+}
+
+export const QUARTER_ANGLE = Math.PI / 2;
+export const SNAP_ANGLE = QUARTER_ANGLE / 2;
+const ARC_SEGMENTS = 18;
+
+type LayerIntent = Extract<MouseDragResolution, { status: 'ready' }>;
+export interface LayerTrack {
+  readonly intent: LayerIntent;
+  readonly positive: readonly number[];
+  readonly negative: readonly number[];
+}
+
+/**
+ * Project the grabbed point's circular path once at axis lock. The visible
+ * travel is perspective dependent (especially at the far edge of a side).
+ * Extend it monotonically past the silhouette so dragging never flips
+ * direction when the original sticker disappears around the corner.
+ */
+export function buildLayerTrack(
+  intent: LayerIntent,
+  project: (angleAboutPositiveAxis: number) => Vec2,
+  pixelsPerUnit: number,
+): LayerTrack {
+  const origin = project(0);
+  const { arrowDir2D: dir, move } = intent;
+  const step = QUARTER_ANGLE / ARC_SEGMENTS;
+  const minimum = Math.max(24, pixelsPerUnit * 0.56) * step;
+  const sample = (sign: number) => {
+    const distances = [0];
+    for (let i = 1; i <= ARC_SEGMENTS; i++) {
+      const p = project(sign * move.turns * i * step);
+      const travel = sign * ((p.x - origin.x) * dir.x + (p.y - origin.y) * dir.y);
+      distances.push(Math.max(travel, distances[i - 1] + minimum));
+    }
+    return distances;
+  };
+  return { intent, positive: sample(1), negative: sample(-1) };
+}
+
+/** The locked slab survives jitter, reversals and returning through zero. */
+export function sampleLayerTrack(track: LayerTrack, delta: Vec2) {
+  const { arrowDir2D: dir, move } = track.intent;
+  const along = delta.x * dir.x + delta.y * dir.y;
+  const distance = Math.abs(along);
+  const samples = along < 0 ? track.negative : track.positive;
+  let i = 1;
+  while (i < ARC_SEGMENTS && samples[i] < distance) i++;
+  const fraction = Math.min(1, (distance - samples[i - 1]) / (samples[i] - samples[i - 1]));
+  const angle = ((i - 1 + fraction) / ARC_SEGMENTS) * QUARTER_ANGLE;
+  const arrowDir2D = along < 0 ? { x: -dir.x, y: -dir.y } : dir;
+  const resolved = along < 0
+    ? buildMouseScreenMove(move.axis, move.layers, move.turns === 1 ? -1 : 1, move.isWide, arrowDir2D)
+    : move;
+  return { move: resolved, arrowDir2D, angle, canCommit: angle >= SNAP_ANGLE };
+}
+
+/** Short magnetic pull into alignment. Both endpoints are exact. */
+export function settleAngle(from: number, to: number, progress: number): number {
+  if (progress <= 0) return from;
+  if (progress >= 1) return to;
+  const remaining = (1 + 5 * progress) * Math.pow(1 - progress, 5);
+  return to + (from - to) * remaining;
 }
 
 /**
@@ -379,7 +436,7 @@ export function wrapAngleDelta(deltaRad: number): number {
 }
 
 /**
- * Resolves a right-click angular drag around the projected 2D center of a visible face
+ * Resolves a right-click angular drag in the plane of a visible face
  * into a clockwise or anticlockwise rotation of that face (or face + adjacent inner layer when Alt held).
  *
  * In CSS pixel coordinates (+X right, +Y down), positive unwrapped angular delta means clockwise on screen.
@@ -415,7 +472,7 @@ export function resolveMouseFaceRotation(
     status: 'ready',
     move,
     canCommit:
-      absAngle >= FACE_ROTATE_THRESHOLDS.commitRad &&
+      absAngle >= SNAP_ANGLE &&
       arcTravelPx >= FACE_ROTATE_THRESHOLDS.minArcPx,
     clockwiseOnScreen,
   };

@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FaceTangentProjection,
+  buildLayerTrack,
+  sampleLayerTrack,
+  settleAngle,
+  QUARTER_ANGLE,
   buildViewTurnsFromSnap,
   getFaceTangentAxes,
   hitPointToScreenCoord,
@@ -16,7 +20,7 @@ import {
   resolveGridKeyMove,
   resolveViewTurn,
 } from './controls';
-import { applyMove, createSolvedCube, isCubeSolved, validateCubeIntegrity } from './cube';
+import { applyMove, getAxisIndex, createSolvedCube, isCubeSolved, validateCubeIntegrity } from './cube';
 import {
   applyPlayerMove,
   applyViewRotationToSession,
@@ -26,7 +30,7 @@ import {
   switchGameMode,
   undoPlayerMove,
 } from './gameSession';
-import { IDENTITY_MAT3, IntVec3, generateAll24Orientations } from './math';
+import { IDENTITY_MAT3, IntVec3, makeAxisRotation90, matVecMul, generateAll24Orientations } from './math';
 
 // Realistic 3/4 perspective tangent projections (CSS pixels: +X right, +Y down)
 const FRONT_TANGENTS: FaceTangentProjection = {
@@ -66,7 +70,6 @@ test('left-drag on front face resolves exact rows and columns matching canonical
   // Top row right (matches Classic Q)
   const topRight = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], FRONT_TANGENTS, { x: 40, y: 3 }, false);
   assert.equal(topRight.status, 'ready');
-  assert.equal(topRight.canCommit, true);
   const classicQ = resolveGridKeyMove('Q', { shift: false, alt: false })!;
   assert.equal(topRight.move.axis, classicQ.axis);
   assert.deepEqual(topRight.move.layers, classicQ.layers);
@@ -107,7 +110,6 @@ test('left-drag on perspective-tilted Top and Right faces resolves accurate laye
     false,
   );
   assert.equal(topToFront.status, 'ready');
-  assert.equal(topToFront.canCommit, true);
   assert.equal(topToFront.move.axis, 'x');
   assert.deepEqual(topToFront.move.layers, [1]);
   assert.equal(topToFront.move.turns, 1);
@@ -157,10 +159,9 @@ test('short clicks and ambiguous diagonal drags never commit turns', () => {
   const shortClick = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], FRONT_TANGENTS, { x: 8, y: 2 }, false);
   assert.equal(shortClick.status, 'pending');
 
-  // Previewable (18px) but below commit threshold (26px)
+  // A clear intent locks the layer. The actual angle determines commitment.
   const previewOnly = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], FRONT_TANGENTS, { x: 18, y: 0 }, false);
   assert.equal(previewOnly.status, 'ready');
-  assert.equal(previewOnly.canCommit, false);
 
   // Diagonal 45-degree ambiguous gesture (40px, 40px)
   const diagonal = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], FRONT_TANGENTS, { x: 32, y: 32 }, false);
@@ -171,7 +172,6 @@ test('Alt wide drags move two adjacent layers on outer stickers and reject ambig
   // Outer top row wide right -> layers [0, 1]
   const wideTop = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], FRONT_TANGENTS, { x: 40, y: 2 }, true);
   assert.equal(wideTop.status, 'ready');
-  assert.equal(wideTop.canCommit, true);
   assert.equal(wideTop.move.isWide, true);
   assert.equal(wideTop.move.axis, 'y');
   assert.deepEqual(wideTop.move.layers, [0, 1]);
@@ -198,14 +198,14 @@ test('right-drag angular face rotation supports CW, CCW, Alt wide, and rejects t
   // Front face clockwise (+0.5 rad)
   const frontCW = resolveMouseFaceRotation([0, 0, 1], 0.5, 30, false);
   assert.equal(frontCW.status, 'ready');
-  assert.equal(frontCW.canCommit, true);
+  assert.equal(frontCW.canCommit, false); // 0.5 radians is below 45 degrees.
   assert.equal(frontCW.clockwiseOnScreen, true);
   assert.equal(frontCW.move.axis, 'z');
   assert.deepEqual(frontCW.move.layers, [1]);
   assert.equal(frontCW.move.turns, -1);
 
-  // Front face anticlockwise (-0.5 rad) with Alt -> wide front two layers [0, 1]
-  const frontWideCCW = resolveMouseFaceRotation([0, 0, 1], -0.5, 32, true);
+  // Front face anticlockwise (-1 rad) with Alt -> wide front two layers [0, 1]
+  const frontWideCCW = resolveMouseFaceRotation([0, 0, 1], -1, 32, true);
   assert.equal(frontWideCCW.status, 'ready');
   assert.equal(frontWideCCW.canCommit, true);
   assert.equal(frontWideCCW.move.isWide, true);
@@ -282,7 +282,7 @@ test('mouse moves project cleanly across all 24 viewing orientations and integra
     assert.equal(res.status, 'ready');
     const cubeMove = projectScreenMoveToCube(res.move, viewRot);
     const turned = applyMove(baseCube, cubeMove);
-    validateCubeIntegrity(turned);
+    assert.equal(validateCubeIntegrity(turned).valid, true);
     assert.equal(isCubeSolved(turned), false);
 
     // Repeating 4 times restores solved state
@@ -304,8 +304,9 @@ test('mouse moves project cleanly across all 24 viewing orientations and integra
   assert.equal(session.timerStatus, 'ready');
 
   // Execute an Alt+right-drag wide face rotation -> counts as 1 move & starts timer
-  const wideFace = resolveMouseFaceRotation([0, 0, 1], 0.5, 35, true);
+  const wideFace = resolveMouseFaceRotation([0, 0, 1], 1.0, 35, true);
   assert.equal(wideFace.status, 'ready');
+  assert.equal(wideFace.canCommit, true);
   const cubeMove = projectScreenMoveToCube(wideFace.move, session.viewRot);
   const cubeBeforeMove = session.cube;
   session = applyPlayerMove(session, cubeMove, 5000);
@@ -318,4 +319,84 @@ test('mouse moves project cleanly across all 24 viewing orientations and integra
   assert.deepEqual(undone.session.cube, cubeBeforeMove);
   const redone = redoPlayerMove(undone.session, 5800);
   assert.deepEqual(redone.session.cube, session.cube);
+});
+
+test('locked drag follows projected distance, reverses through zero and snaps on the 45° boundary', () => {
+  const intent = resolveMouseLayerDrag([0, 0, 1], [-1, 1, 1], {
+    ...FRONT_TANGENTS, uScreen2D: { x: 1, y: 0 },
+  }, { x: 18, y: 0 }, true);
+  assert.equal(intent.status, 'ready');
+  for (const unit of [40, 120, 175]) {
+    const track = buildLayerTrack(intent, angle => ({ x: Math.sin(angle) * unit * 1.5, y: 0 }), unit);
+    const sample = (x: number) => sampleLayerTrack(track, { x, y: 250 }); // off-axis drift
+    const halfway = Math.sin(Math.PI / 4) * unit * 1.5;
+    assert.equal(sample(halfway - 0.01).canCommit, false);
+    assert.equal(sample(halfway).canCommit, true);
+    assert.equal(sample(halfway).angle, Math.PI / 4);
+    assert.equal(sample(unit * 10).angle, QUARTER_ANGLE);
+    assert.equal(sample(0).angle, 0);
+    assert.deepEqual(sample(-halfway).move.layers, [0, 1]);
+    assert.equal(sample(-halfway).move.turns, -1);
+    assert.equal(sample(-halfway).canCommit, true);
+    assert.ok(sample(halfway / 3).angle < sample(halfway / 2).angle);
+  }
+});
+
+test('foreshortened arcs remain monotone past the silhouette and settle without overshoot', () => {
+  const intent = resolveMouseLayerDrag([0, 0, 1], [1, -1, 1], FRONT_TANGENTS, { x: 29, y: 0 }, false);
+  assert.equal(intent.status, 'ready');
+  const track = buildLayerTrack(intent, a => ({ x: 100 * Math.sin(a + 1.2), y: 0 }), 80);
+  for (const direction of [1, -1]) {
+    let previous = 0;
+    for (let n = 0; n < 180; n++) {
+      const { angle } = sampleLayerTrack(track, { x: n * direction, y: 0 });
+      assert.ok(angle >= previous && angle <= QUARTER_ANGLE);
+      previous = angle;
+    }
+    for (const target of [0, direction * QUARTER_ANGLE]) {
+      const start = direction * 0.65;
+      assert.equal(settleAngle(start, target, 0), start);
+      assert.equal(settleAngle(start, target, 1), target);
+      let distance = Math.abs(start - target);
+      for (let n = 1; n <= 100; n++) {
+        const value = settleAngle(start, target, n / 100);
+        assert.ok(Math.abs(value - target) <= distance);
+        distance = Math.abs(value - target);
+      }
+    }
+  }
+});
+
+test('every face direction and wide slab maps to the same physical pieces in all 24 views', () => {
+  const cube = createSolvedCube();
+  const faces: IntVec3[] = [[0,0,1], [0,1,0], [1,0,0]];
+  for (const normal of faces) {
+    const tangents = { ...getFaceTangentAxes(normal), uScreen2D: { x: 1, y: 0 }, vScreen2D: { x: 0, y: 1 } };
+    for (const wide of [false, true]) {
+      for (const side of [-1, 1] as const) {
+        const coord = normal.map(n => n || side) as unknown as IntVec3;
+        const drags = [{ x: 45, y: 0 }, { x: -45, y: 0 }, { x: 0, y: 45 }, { x: 0, y: -45 }]
+          .map(delta => resolveMouseLayerDrag(normal, coord, tangents, delta, wide));
+        for (const res of [...drags, resolveMouseFaceRotation(normal, side * Math.PI / 4, 40, wide)]) {
+          assert.equal(res.status, 'ready');
+          if ('canCommit' in res) assert.equal(res.canCommit, true);
+          for (const view of generateAll24Orientations()) {
+            const projected = projectScreenMoveToCube(res.move, view);
+            const next = applyMove(cube, projected);
+            assert.equal(validateCubeIntegrity(next).valid, true);
+            const index = getAxisIndex(res.move.axis);
+            const rotation = makeAxisRotation90(res.move.axis, res.move.turns);
+            cube.cubies.forEach((piece, i) => {
+              const before = matVecMul(view, piece.pos);
+              if (res.move.layers.includes(before[index])) {
+                assert.deepEqual(matVecMul(view, next.cubies[i].pos), matVecMul(rotation, before));
+              } else {
+                assert.equal(next.cubies[i], piece);
+              }
+            });
+          }
+        }
+      }
+    }
+  }
 });

@@ -17,12 +17,24 @@ This file defines non-negotiable engineering rules for future AI coding agents (
 - Arrow keys must **ONLY** change viewing orientation (`viewRot`). They must never alter `CubeState`, increment `moveCount`, start the Timed Mode timer, or affect solved detection.
 - Never hijack input elements (`<input>`, `<textarea>`, `<select>`, `contenteditable`) or unrelated browser/OS shortcuts (`Ctrl+C`, `Ctrl+R`, `Ctrl+T`, `Alt+Tab`, etc.).
 
+### Direct manipulation in both modes
+
+- Preserve mouse layer and face sweeps, one-finger turns, Shift-drag and two-finger viewing, and the touch Wide control. Adding a second finger cancels the pending turn before starting a view gesture.
+- Keep previews visual. Lock one slab, allow reversal through zero, and finish at zero below 45° or one quarter-turn from 45° onward. A valid release passes through the same player move path once. Never change timer, state, history, progress or records on a preview or cancellation.
+- Release pointer capture safely on cancel. Keep the guide, Wide button and view controls usable in portrait and landscape.
+
 ## 2. Keep a Single Decoupled Puzzle Engine
 
 - All cube math, move application, scramble generation, view-relative projection, Classic/Manual control resolution, solved detection, timer rules, undo/redo, and persistence MUST remain in pure TypeScript under `src/engine/` with **zero** imports from `react` or `three`.
 - Never build a second cube engine for a new control system; all control systems must project through `projectScreenMoveToCube` into the single authoritative `CubeState` and `CubeScene` animation queue.
 - Never derive authoritative puzzle state from Three.js mesh positions, Euler angles, or quaternions. The Three.js renderer (`src/renderer/CubeScene.ts`) is strictly a visual projection of `CubeState` and `viewRot` and must snap back to exact integer coordinates/orientations after every animation.
 - Keep Classic Mode and Manual Mode Timed personal bests stored separately (`recordsByMode`) and preserve backward-compatible migration from legacy `iorirubric_state_v1` records.
+
+### Appearance and persistence
+
+- Keep the original style as the default and fallback. Store the validated style ID in settings under the existing version 2 payload at `iorirubric_state_v1`. Preserve legacy reads.
+- Keep a single scene and common renderer. Share and dispose of style resources. Generate designs procedurally and leave third-party photos and logos outside game assets.
+- A collection preview can borrow the live pivot. Restore the exact pose on exit and preserve session state, history, view, timer and both sets of records.
 
 ## 3. Gameplay & Scope Constraints
 
@@ -42,3 +54,5 @@ npm run build # Clean production Vite build
 ```
 
 When adding new features to `src/engine/`, add corresponding deterministic unit tests using `node:test` and `node:assert/strict`.
+
+For gesture and appearance changes, run the optional Playwright suite in `tests/browser.cjs` against a production preview as described in README.md. Check the title entry and direct-play URL, both control modes, live drag and cancellation, the collection and saved progress. Report emulation and software rendering separately from physical mobile and integrated GPU checks.
